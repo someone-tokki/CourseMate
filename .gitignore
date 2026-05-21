@@ -1,0 +1,23 @@
+.DS_Store
+
+# Xcode
+DerivedData/
+*.xcodeproj/
+*.xcuserstate
+*.moved-aside
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+xcuserdata/
+
+# Swift Package Manager
+.build/
+.swiftpm/
+build/
+Package.resolved
+
+# App archives and symbols
+*.xcarchive
+*.dSYM
+
+# Local environment
+*.swp

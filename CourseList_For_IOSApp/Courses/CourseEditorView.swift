@@ -1,0 +1,418 @@
+import SharedCourseKit
+import SwiftUI
+
+struct CourseEditorView: View {
+    @EnvironmentObject private var appSettings: AppSettings
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: CourseDraft
+    @State private var originalDraft: CourseDraft
+    @State private var isConfirmingDelete = false
+    @State private var isConfirmingDiscard = false
+
+    private let onSave: (Course) -> Void
+    private let onDelete: (() -> Void)?
+    private let isPresentedModally: Bool
+    private let draftPersistenceKey: String
+
+    init(
+        course: Course?,
+        semester: Semester,
+        isPresentedModally: Bool = true,
+        onSave: @escaping (Course) -> Void,
+        onDelete: (() -> Void)? = nil
+    ) {
+        let draftPersistenceKey = Self.persistenceKey(course: course, semester: semester)
+        let initialDraft = DraftPersistence.load(CourseDraft.self, for: draftPersistenceKey)
+            ?? CourseDraft(course: course, semester: semester)
+        _draft = State(initialValue: initialDraft)
+        _originalDraft = State(initialValue: CourseDraft(course: course, semester: semester))
+        self.draftPersistenceKey = draftPersistenceKey
+        self.isPresentedModally = isPresentedModally
+        self.onSave = onSave
+        self.onDelete = onDelete
+    }
+
+    var body: some View {
+        if isPresentedModally {
+            NavigationStack {
+                editorContent
+            }
+        } else {
+            editorContent
+        }
+    }
+
+    private var text: AppText {
+        appSettings.text
+    }
+
+    private var hasUnsavedChanges: Bool {
+        draft != originalDraft
+    }
+
+    private var editorContent: some View {
+        Form {
+            Section(text.basicInfoSection) {
+                TextField(text.courseNamePlaceholder, text: $draft.name)
+                TextField(text.instructorPlaceholder, text: $draft.instructor)
+                Toggle(text.showInScheduleToggle, isOn: $draft.isVisibleInSchedule)
+            }
+
+            Section {
+                DatePicker(text.startDateTitle, selection: $draft.startsOn, displayedComponents: .date)
+                DatePicker(text.endDateTitle, selection: $draft.endsOn, displayedComponents: .date)
+            } header: {
+                Text(text.courseDurationSection)
+            } footer: {
+                Text(text.courseDurationFooter)
+            }
+
+            Section(text.colorSection) {
+                ColorPalettePicker(
+                    colors: CourseDraft.availableColors,
+                    customColorTitle: text.customColorPicker,
+                    selection: $draft.colorHex
+                )
+            }
+
+            Section(text.classTimesSection) {
+                ForEach($draft.occurrences) { $occurrence in
+                    OccurrenceEditorRow(occurrence: $occurrence)
+                }
+                .onDelete { draft.occurrences.remove(atOffsets: $0) }
+
+                Button {
+                    draft.occurrences.append(.init(weekday: .monday, startDate: .defaultClassTime, durationMinutes: 90, location: draft.defaultOccurrenceLocation, weekPattern: .everyWeek))
+                } label: {
+                    Label(text.addClassTimeLabel, systemImage: "plus.circle")
+                }
+            }
+
+            if !draft.isNewCourse, onDelete != nil {
+                Section {
+                    Button(role: .destructive) {
+                        isConfirmingDelete = true
+                    } label: {
+                        Label(text.deleteCourseLabel, systemImage: "trash")
+                    }
+                }
+            }
+        }
+        .navigationTitle(draft.isNewCourse ? text.newCourseTitle : text.editCourseTitle)
+        .navigationBarBackButtonHidden(!isPresentedModally && hasUnsavedChanges)
+        .interactiveDismissDisabled(hasUnsavedChanges)
+        .alert(text.deleteCourseAlertTitle, isPresented: $isConfirmingDelete) {
+            Button(text.deleteButton, role: .destructive) {
+                onDelete?()
+                dismiss()
+            }
+            Button(text.cancelButton, role: .cancel) {}
+        } message: {
+            Text(text.deleteCourseMessage)
+        }
+        .alert(text.discardChangesAlertTitle, isPresented: $isConfirmingDiscard) {
+            Button(text.discardChangesButton, role: .destructive) {
+                DraftPersistence.clear(draftPersistenceKey)
+                dismiss()
+            }
+            Button(text.cancelButton, role: .cancel) {}
+        } message: {
+            Text(text.discardChangesMessage)
+        }
+        .toolbar {
+            if isPresentedModally || hasUnsavedChanges {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(text.cancelButton) {
+                        dismissRespectingChanges()
+                    }
+                }
+            }
+
+            ToolbarItem(placement: .confirmationAction) {
+                Button(text.saveButton) {
+                    let course = draft.makeCourse()
+                    originalDraft = draft
+                    DraftPersistence.clear(draftPersistenceKey)
+                    onSave(course)
+                    dismiss()
+                }
+                .disabled(!draft.canSave)
+            }
+        }
+        .onChange(of: draft) { _, newValue in
+            DraftPersistence.save(newValue, for: draftPersistenceKey)
+        }
+    }
+
+    private func dismissRespectingChanges() {
+        if hasUnsavedChanges {
+            isConfirmingDiscard = true
+        } else {
+            DraftPersistence.clear(draftPersistenceKey)
+            dismiss()
+        }
+    }
+
+    private static func persistenceKey(course: Course?, semester: Semester) -> String {
+        if let course {
+            return "course.\(course.id.uuidString)"
+        }
+        return "course.new.\(semester.id.uuidString)"
+    }
+}
+
+private struct OccurrenceEditorRow: View {
+    @EnvironmentObject private var appSettings: AppSettings
+    @Binding var occurrence: OccurrenceDraft
+
+    private var text: AppText {
+        appSettings.text
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker(text.weekdayPickerTitle, selection: $occurrence.weekday) {
+                ForEach(Weekday.allCases) { weekday in
+                    Text(weekday.fullTitle(language: appSettings.language)).tag(weekday)
+                }
+            }
+
+            DatePicker(text.startTimeTitle, selection: $occurrence.startDate, displayedComponents: .hourAndMinute)
+
+            TextField(text.locationPlaceholder, text: $occurrence.location)
+
+            TextField(
+                text.localized("持续时间（分钟）", "Duration (minutes)"),
+                text: $occurrence.durationMinutesText
+            )
+            .keyboardType(.numberPad)
+
+            if !occurrence.hasValidDuration {
+                Text(text.localized("请输入 1 到 1440 之间的分钟数。", "Enter a duration from 1 to 1440 minutes."))
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            Picker(text.weekRulePickerTitle, selection: $occurrence.weekPattern) {
+                ForEach(WeekPattern.allCases) { pattern in
+                    Text(pattern.title(language: appSettings.language)).tag(pattern)
+                }
+            }
+
+            if occurrence.weekPattern == .custom {
+                TextField(text.customWeeksPlaceholder, text: $occurrence.weekNumbersText)
+                    .keyboardType(.numbersAndPunctuation)
+
+                Text(text.customWeeksFooter)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+private struct CourseDraft: Codable, Equatable {
+    static let availableColors = [
+        "#2563EB", "#06B6D4", "#14B8A6", "#22C55E", "#A3E635", "#FACC15",
+        "#FB923C", "#F43F5E", "#EC4899", "#A855F7", "#6366F1", "#64748B"
+    ]
+
+    var id: Course.ID
+    var semesterID: Semester.ID
+    var name: String
+    var location: String
+    var instructor: String
+    var colorHex: String
+    var startsOn: Date
+    var endsOn: Date
+    var isVisibleInSchedule: Bool
+    var occurrences: [OccurrenceDraft]
+    var isNewCourse: Bool
+
+    init(course: Course?, semester: Semester) {
+        self.id = course?.id ?? UUID()
+        self.semesterID = semester.id
+        self.name = course?.name ?? ""
+        self.location = course?.location ?? ""
+        self.instructor = course?.instructor ?? ""
+        self.colorHex = course?.colorHex ?? Self.availableColors[0]
+        self.startsOn = course?.startsOn ?? semester.startsOn
+        self.endsOn = course?.endsOn ?? semester.endsOn
+        self.isVisibleInSchedule = course?.isVisibleInSchedule ?? true
+        self.occurrences = course?.occurrences.map(OccurrenceDraft.init) ?? [
+            OccurrenceDraft(weekday: .monday, startDate: .defaultClassTime, durationMinutes: 90, location: course?.location ?? "", weekPattern: .everyWeek)
+        ]
+        if let course, !course.location.isEmpty {
+            self.occurrences = self.occurrences.map { occurrence in
+                var occurrence = occurrence
+                if occurrence.location.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    occurrence.location = course.location
+                }
+                return occurrence
+            }
+        }
+        self.isNewCourse = course == nil
+    }
+
+    var canSave: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && startsOn < endsOn
+            && !occurrences.isEmpty
+            && occurrences.allSatisfy(\.canSave)
+    }
+
+    func makeCourse() -> Course {
+        let normalizedOccurrences = occurrences.map(\.courseOccurrence)
+        let defaultLocation = normalizedOccurrences.first?.location.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        return Course(
+            id: id,
+            semesterID: semesterID,
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            location: defaultLocation,
+            instructor: instructor.trimmingCharacters(in: .whitespacesAndNewlines),
+            colorHex: colorHex,
+            startsOn: startsOn,
+            endsOn: endsOn,
+            isVisibleInSchedule: isVisibleInSchedule,
+            occurrences: normalizedOccurrences
+        )
+    }
+
+    var defaultOccurrenceLocation: String {
+        occurrences.first?.location ?? location
+    }
+}
+
+private struct OccurrenceDraft: Codable, Identifiable, Equatable {
+    var id: UUID
+    var weekday: Weekday
+    var startDate: Date
+    var durationMinutes: Int
+    var durationMinutesText: String
+    var location: String
+    var weekPattern: WeekPattern
+    var weekNumbersText: String
+    var startPeriod: Int?
+    var endPeriod: Int?
+
+    init(
+        id: UUID = UUID(),
+        weekday: Weekday,
+        startDate: Date,
+        durationMinutes: Int,
+        location: String = "",
+        weekPattern: WeekPattern,
+        weekNumbers: [Int] = [],
+        startPeriod: Int? = nil,
+        endPeriod: Int? = nil
+    ) {
+        self.id = id
+        self.weekday = weekday
+        self.startDate = startDate
+        self.durationMinutes = durationMinutes
+        self.durationMinutesText = String(durationMinutes)
+        self.location = location
+        self.weekPattern = weekPattern
+        self.weekNumbersText = Self.formatWeekNumbers(weekNumbers)
+        self.startPeriod = startPeriod
+        self.endPeriod = endPeriod
+    }
+
+    init(occurrence: CourseOccurrence) {
+        var calendar = Calendar.current
+        calendar.timeZone = .current
+        var components = DateComponents()
+        components.hour = occurrence.startHour
+        components.minute = occurrence.startMinute
+
+        self.id = occurrence.id
+        self.weekday = occurrence.weekday
+        self.startDate = calendar.date(from: components) ?? .defaultClassTime
+        self.durationMinutes = occurrence.durationMinutes
+        self.durationMinutesText = String(occurrence.durationMinutes)
+        self.location = occurrence.location
+        self.weekPattern = occurrence.weekPattern
+        self.weekNumbersText = Self.formatWeekNumbers(occurrence.weekNumbers)
+        self.startPeriod = occurrence.startPeriod
+        self.endPeriod = occurrence.endPeriod
+    }
+
+    var canSave: Bool {
+        hasValidDuration && (weekPattern != .custom || !parsedWeekNumbers.isEmpty)
+    }
+
+    var hasValidDuration: Bool {
+        parsedDurationMinutes != nil
+    }
+
+    var courseOccurrence: CourseOccurrence {
+        let components = Calendar.current.dateComponents([.hour, .minute], from: startDate)
+        return CourseOccurrence(
+            id: id,
+            weekday: weekday,
+            startHour: components.hour ?? 8,
+            startMinute: components.minute ?? 0,
+            durationMinutes: parsedDurationMinutes ?? durationMinutes,
+            location: location.trimmingCharacters(in: .whitespacesAndNewlines),
+            weekPattern: weekPattern,
+            weekNumbers: weekPattern == .custom ? parsedWeekNumbers : [],
+            startPeriod: startPeriod,
+            endPeriod: endPeriod
+        )
+    }
+
+    private var parsedWeekNumbers: [Int] {
+        Self.parseWeekNumbers(weekNumbersText)
+    }
+
+    private var parsedDurationMinutes: Int? {
+        let trimmed = durationMinutesText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let minutes = Int(trimmed), (1...1440).contains(minutes) else { return nil }
+        return minutes
+    }
+
+    private static func parseWeekNumbers(_ text: String) -> [Int] {
+        let normalized = text
+            .replacingOccurrences(of: "，", with: ",")
+            .replacingOccurrences(of: "－", with: "-")
+            .replacingOccurrences(of: "–", with: "-")
+
+        let weeks = normalized
+            .split(separator: ",")
+            .flatMap { part -> [Int] in
+                let bounds = part
+                    .split(separator: "-", maxSplits: 1)
+                    .compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+
+                if bounds.count == 2 {
+                    let lower = min(bounds[0], bounds[1])
+                    let upper = max(bounds[0], bounds[1])
+                    return Array(lower...upper)
+                }
+
+                if bounds.count == 1 {
+                    return [bounds[0]]
+                }
+
+                return []
+            }
+            .filter { $0 > 0 }
+
+        return Array(Set(weeks)).sorted()
+    }
+
+    private static func formatWeekNumbers(_ weekNumbers: [Int]) -> String {
+        weekNumbers.map(String.init).joined(separator: ",")
+    }
+}
+
+private extension Date {
+    static var defaultClassTime: Date {
+        var components = DateComponents()
+        components.hour = 8
+        components.minute = 30
+        return Calendar.current.date(from: components) ?? Date()
+    }
+}
