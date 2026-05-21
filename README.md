@@ -1,4 +1,4 @@
-# CourseList_For_IOS
+# CourseMate
 
 CourseList_For_IOS 是一个面向 iPhone、Apple Watch 和 Widget 的课程表管理 App。项目使用 Swift、SwiftUI、WidgetKit、WatchConnectivity、UserNotifications 和 EventKit 编写，目标是把课程、补课/停课、考试、作业、提醒和手表同步放在一个轻量的本地课表工具里。
 
