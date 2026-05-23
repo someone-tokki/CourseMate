@@ -1,6 +1,6 @@
 # CourseMate
 
-CourseList_For_IOS 是一个面向 iPhone、Apple Watch 和 Widget 的课程表管理 App。项目使用 Swift、SwiftUI、WidgetKit、WatchConnectivity、UserNotifications 和 EventKit 编写，目标是把课程、补课/停课、考试、作业、提醒和手表同步放在一个轻量的本地课表工具里。
+CourseMate 是一个面向 iPhone、Apple Watch 和 Widget 的课程表管理 App。项目使用 Swift、SwiftUI、WidgetKit、WatchConnectivity、UserNotifications 和 EventKit 编写，目标是把课程、补课/停课、考试、作业、提醒和手表同步放在一个轻量的本地课表工具里。
 
 ## 当前功能
 
@@ -19,9 +19,9 @@ CourseList_For_IOS 是一个面向 iPhone、Apple Watch 和 Widget 的课程表�
 ## 项目结构
 
 ```text
-CourseList_For_IOSApp/        iPhone App，包含课表、课程管理、事件管理、设置、通知和系统日历同步
+CourseMateApp/                iPhone App，包含课表、课程管理、事件管理、设置、通知和系统日历同步
 CourseWidget/                 iOS WidgetKit 小组件
-WatchCourseList_For_IOSApp/   watchOS App，同步并展示课程表数据
+WatchCourseMateApp/           watchOS App，同步并展示课程表数据
 WatchCourseWidget/            watchOS WidgetKit 小组件
 SharedCourseKit/              共享数据模型、存储和排课计算逻辑
 Config/                       Info.plist 与 entitlements 配置
@@ -64,7 +64,7 @@ xcrun simctl list pairs
 示例 App Group 是：
 
 ```swift
-group.com.example.courselistforios
+group.com.example.coursemate
 ```
 
 真机调试或上架前，需要在本地把 Bundle ID、App Group 和 Apple Developer Team 改成你自己的值；这些个人开发者信息不建议提交到公开说明里。相关位置包括：
@@ -72,8 +72,8 @@ group.com.example.courselistforios
 ```text
 project.yml
 Config/*.entitlements
-Config/CourseList_For_IOS-Info.plist
-Config/WatchCourseList_For_IOSApp-Info.plist
+Config/CourseMate-Info.plist
+Config/WatchCourseMateApp-Info.plist
 SharedCourseKit/Sources/SharedCourseKit/CourseStorage.swift
 ```
 
@@ -88,7 +88,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodegen generate
 生成后会得到：
 
 ```text
-CourseList_For_IOS.xcodeproj
+CourseMate.xcodeproj
 ```
 
 如果系统还没有把 active developer directory 切到 Xcode，可以手动设置：
@@ -105,12 +105,11 @@ iPhone App + iOS Widget：
 # 使用一个已和 Apple Watch 模拟器配对的 iPhone 模拟器 ID。
 # 可通过 `xcrun simctl list pairs` 查看 Phone 后面的 UUID。
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild \
-  -project CourseList_For_IOS.xcodeproj \
-  -scheme CourseList_For_IOS \
+  -project CourseMate.xcodeproj \
+  -scheme CourseMate \
   -configuration Debug \
   -destination 'platform=iOS Simulator,id=<PAIRED_IPHONE_SIMULATOR_ID>' \
   -derivedDataPath DerivedData \
-  CODE_SIGNING_ALLOWED=NO \
   build
 ```
 
@@ -118,13 +117,12 @@ watchOS App + Watch Widget：
 
 ```bash
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild \
-  -project CourseList_For_IOS.xcodeproj \
-  -scheme CourseList_For_IOSWatch \
+  -project CourseMate.xcodeproj \
+  -scheme CourseMateWatch \
   -configuration Debug \
   -sdk watchsimulator \
   -destination 'generic/platform=watchOS Simulator' \
   -derivedDataPath DerivedData \
-  CODE_SIGNING_ALLOWED=NO \
   build
 ```
 

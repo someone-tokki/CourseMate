@@ -1,4 +1,4 @@
-name: CourseList_For_IOS
+name: CourseMate
 options:
   bundleIdPrefix: com.example
   deploymentTarget:
@@ -13,24 +13,24 @@ settings:
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: ""
 targets:
-  CourseList_For_IOS:
+  CourseMate:
     type: application
     platform: iOS
     sources:
-      - CourseList_For_IOSApp
+      - CourseMateApp
     dependencies:
       - package: SharedCourseKit
       - target: CourseWidget
         embed: true
-      - target: WatchCourseList_For_IOSApp
+      - target: WatchCourseMateApp
         embed: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.courselistforios
-        PRODUCT_NAME: CourseList_For_IOS
-        INFOPLIST_FILE: Config/CourseList_For_IOS-Info.plist
-        INFOPLIST_KEY_CFBundleDisplayName: CourseList_For_IOS
-        CODE_SIGN_ENTITLEMENTS: Config/CourseList_For_IOS.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.coursemate
+        PRODUCT_NAME: CourseMate
+        INFOPLIST_FILE: Config/CourseMate-Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: CourseMate
+        CODE_SIGN_ENTITLEMENTS: Config/CourseMate.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
   CourseWidget:
@@ -42,28 +42,28 @@ targets:
       - package: SharedCourseKit
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.courselistforios.coursewidget
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.coursemate.coursewidget
         PRODUCT_NAME: CourseWidget
         INFOPLIST_FILE: Config/CourseWidget-Info.plist
         CODE_SIGN_ENTITLEMENTS: Config/CourseWidget.entitlements
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
-  WatchCourseList_For_IOSApp:
+  WatchCourseMateApp:
     type: application
     platform: watchOS
     sources:
-      - WatchCourseList_For_IOSApp
+      - WatchCourseMateApp
     dependencies:
       - package: SharedCourseKit
       - target: WatchCourseWidget
         embed: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.courselistforios.watchkitapp
-        PRODUCT_NAME: CourseList_For_IOSWatch
-        INFOPLIST_FILE: Config/WatchCourseList_For_IOSApp-Info.plist
-        INFOPLIST_KEY_CFBundleDisplayName: CourseList_For_IOS
-        CODE_SIGN_ENTITLEMENTS: Config/WatchCourseList_For_IOSApp.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.coursemate.watchkitapp
+        PRODUCT_NAME: CourseMateWatch
+        INFOPLIST_FILE: Config/WatchCourseMateApp-Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: CourseMate
+        CODE_SIGN_ENTITLEMENTS: Config/WatchCourseMateApp.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SKIP_INSTALL: YES
   WatchCourseWidget:
@@ -75,24 +75,24 @@ targets:
       - package: SharedCourseKit
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.courselistforios.watchkitapp.watchcoursewidget
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.coursemate.watchkitapp.watchcoursewidget
         PRODUCT_NAME: WatchCourseWidget
         INFOPLIST_FILE: Config/WatchCourseWidget-Info.plist
         CODE_SIGN_ENTITLEMENTS: Config/WatchCourseWidget.entitlements
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
 schemes:
-  CourseList_For_IOS:
+  CourseMate:
     build:
       targets:
-        CourseList_For_IOS: all
+        CourseMate: all
         CourseWidget: all
     run:
       config: Debug
-  CourseList_For_IOSWatch:
+  CourseMateWatch:
     build:
       targets:
-        WatchCourseList_For_IOSApp: all
+        WatchCourseMateApp: all
         WatchCourseWidget: all
     run:
       config: Debug

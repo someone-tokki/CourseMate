@@ -3,7 +3,7 @@ import SharedCourseKit
 import SwiftUI
 
 enum DraftPersistence {
-    private static let prefix = "CourseList.editorDraft."
+    private static let prefix = "CourseMate.editorDraft."
 
     static func load<T: Decodable>(_ type: T.Type, for key: String) -> T? {
         guard let data = UserDefaults.standard.data(forKey: prefix + key) else { return nil }
@@ -795,6 +795,10 @@ struct AppText {
 
     func editCourseAccessibility(_ courseName: String) -> String {
         localized("编辑\(courseName)", "Edit \(courseName)")
+    }
+
+    func editEventAccessibility(_ eventTitle: String) -> String {
+        localized("编辑\(eventTitle)", "Edit \(eventTitle)")
     }
 
     func durationMinutes(_ minutes: Int) -> String {

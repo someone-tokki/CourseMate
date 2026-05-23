@@ -448,7 +448,7 @@ struct SettingsView: View {
         } header: {
             Text(text.localized("系统日历", "System Calendar"))
         } footer: {
-            Text(text.localized("开启系统日历同步后，App 会请求日历权限，并把未来课程和事件写入名为 CourseList 的日历。", "When system calendar sync is enabled, the app asks for calendar permission and writes upcoming courses and events into a CourseList calendar."))
+            Text(text.localized("开启系统日历同步后，App 会请求日历权限，并把未来课程和事件写入名为 CourseMate 的日历。", "When system calendar sync is enabled, the app asks for calendar permission and writes upcoming courses and events into a CourseMate calendar."))
         }
     }
 
@@ -501,7 +501,7 @@ struct SettingsView: View {
                 Text("someone-tokki")
             }
 
-            Link(destination: URL(string: "https://github.com/someone-tokki/CourseList_For_IOS")!) {
+            Link(destination: URL(string: "https://github.com/someone-tokki/CourseMate")!) {
                 Label("GitHub", systemImage: "link")
             }
         }

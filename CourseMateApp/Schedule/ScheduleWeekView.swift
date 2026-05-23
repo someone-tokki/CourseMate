@@ -1,6 +1,5 @@
 import SharedCourseKit
 import SwiftUI
-import UIKit
 
 struct ScheduleWeekView: View {
     @EnvironmentObject private var store: CourseStore
@@ -10,7 +9,6 @@ struct ScheduleWeekView: View {
     @State private var weekPickerDate = Date()
     @State private var committedHorizontalStretch: CGFloat = 1
     @State private var activeHorizontalStretch: CGFloat = 1
-    @State private var horizontalStretchAnchor: UnitPoint = .topLeading
 
     let onCourseSelected: (UUID) -> Void
     let onEventSelected: (UUID) -> Void
@@ -147,13 +145,7 @@ struct ScheduleWeekView: View {
                                 courseBlocks(dayWidth: dayWidth)
                             }
                             .frame(width: scheduleWidth, height: scheduleHeight)
-                            .overlay {
-                                PinchGestureOverlay { scale, location in
-                                    updateHorizontalStretchPreview(scale: scale, location: location, contentSize: CGSize(width: scheduleWidth, height: scheduleHeight))
-                                } onEnded: { scale, location in
-                                    commitHorizontalStretch(scale: scale, location: location, contentSize: CGSize(width: scheduleWidth, height: scheduleHeight))
-                                }
-                            }
+                            .simultaneousGesture(horizontalStretchGesture)
                         }
                         .background(Color(.systemGroupedBackground))
                         .onAppear {
@@ -278,29 +270,28 @@ struct ScheduleWeekView: View {
         min(max(value, horizontalStretchRange.lowerBound), horizontalStretchRange.upperBound)
     }
 
-    private func updateHorizontalStretchPreview(scale: CGFloat, location: CGPoint, contentSize: CGSize) {
-        horizontalStretchAnchor = stretchAnchor(for: location, contentSize: contentSize)
+    private func updateHorizontalStretchPreview(scale: CGFloat) {
         activeHorizontalStretch = clampedHorizontalStretch(committedHorizontalStretch * scale) / committedHorizontalStretch
     }
 
-    private func commitHorizontalStretch(scale: CGFloat, location: CGPoint, contentSize: CGSize) {
-        horizontalStretchAnchor = stretchAnchor(for: location, contentSize: contentSize)
+    private func commitHorizontalStretch(scale: CGFloat) {
         committedHorizontalStretch = clampedHorizontalStretch(committedHorizontalStretch * scale)
         activeHorizontalStretch = 1
-    }
-
-    private func stretchAnchor(for location: CGPoint, contentSize: CGSize) -> UnitPoint {
-        guard contentSize.width > 0, contentSize.height > 0 else { return .topLeading }
-        return UnitPoint(
-            x: min(max(location.x / contentSize.width, 0), 1),
-            y: min(max(location.y / contentSize.height, 0), 1)
-        )
     }
 
     private func resetHorizontalStretch() {
         committedHorizontalStretch = 1
         activeHorizontalStretch = 1
-        horizontalStretchAnchor = .topLeading
+    }
+
+    private var horizontalStretchGesture: some Gesture {
+        MagnificationGesture(minimumScaleDelta: 0.01)
+            .onChanged { scale in
+                updateHorizontalStretchPreview(scale: scale)
+            }
+            .onEnded { scale in
+                commitHorizontalStretch(scale: scale)
+            }
     }
 
     private var weekRangeText: String {
@@ -455,7 +446,8 @@ struct ScheduleWeekView: View {
                 CourseBlock(instance: instance, blockHeight: layout.height)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(text.editCourseAccessibility(instance.course.name))
+            .contentShape(Rectangle())
+            .accessibilityLabel(blockAccessibilityLabel(for: instance))
             .contextMenu {
                 scheduleBlockContextMenu(for: instance)
             }
@@ -695,6 +687,13 @@ struct ScheduleWeekView: View {
         }
     }
 
+    private func blockAccessibilityLabel(for instance: ScheduledCourseInstance) -> String {
+        if case .event(let event, _) = instance.source {
+            return text.editEventAccessibility(event.title)
+        }
+        return text.editCourseAccessibility(instance.course.name)
+    }
+
     @ViewBuilder
     private func scheduleBlockContextMenu(for instance: ScheduledCourseInstance) -> some View {
         Button {
@@ -751,72 +750,6 @@ private struct ScheduleBlockLayout: Identifiable {
 
     var id: String {
         instance.id
-    }
-}
-
-private struct PinchGestureOverlay: UIViewRepresentable {
-    let onChanged: (CGFloat, CGPoint) -> Void
-    let onEnded: (CGFloat, CGPoint) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onChanged: onChanged, onEnded: onEnded)
-    }
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.backgroundColor = .clear
-        let recognizer = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePinch(_:)))
-        recognizer.cancelsTouchesInView = false
-        recognizer.delegate = context.coordinator
-        view.addGestureRecognizer(recognizer)
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.onChanged = onChanged
-        context.coordinator.onEnded = onEnded
-    }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var onChanged: (CGFloat, CGPoint) -> Void
-        var onEnded: (CGFloat, CGPoint) -> Void
-        private var lastReportedScale: CGFloat = 1
-        private var lastReportedLocation: CGPoint = .zero
-
-        init(onChanged: @escaping (CGFloat, CGPoint) -> Void, onEnded: @escaping (CGFloat, CGPoint) -> Void) {
-            self.onChanged = onChanged
-            self.onEnded = onEnded
-        }
-
-        @objc func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
-            guard let view = recognizer.view else { return }
-            let location = recognizer.location(in: view)
-
-            switch recognizer.state {
-            case .began:
-                lastReportedScale = recognizer.scale
-                lastReportedLocation = location
-                onChanged(recognizer.scale, location)
-            case .changed:
-                let scaleDelta = abs(recognizer.scale - lastReportedScale)
-                let locationDelta = hypot(location.x - lastReportedLocation.x, location.y - lastReportedLocation.y)
-                guard scaleDelta >= 0.012 || locationDelta >= 8 else { return }
-                lastReportedScale = recognizer.scale
-                lastReportedLocation = location
-                onChanged(recognizer.scale, location)
-            case .ended, .cancelled, .failed:
-                onEnded(recognizer.scale, location)
-                lastReportedScale = 1
-                lastReportedLocation = .zero
-                recognizer.scale = 1
-            default:
-                break
-            }
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            true
-        }
     }
 }
 

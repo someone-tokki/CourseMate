@@ -48,7 +48,7 @@ final class SystemCalendarSyncController: ObservableObject {
 
         do {
             try removeSyncedEvents()
-            let calendar = try courseListCalendar()
+            let calendar = try courseMateCalendar()
             let newIdentifiers = try createCalendarEvents(from: catalog, in: calendar)
             defaults.set(newIdentifiers, forKey: syncedEventIdentifiersKey)
             syncedItemCount = newIdentifiers.count
@@ -81,14 +81,14 @@ final class SystemCalendarSyncController: ObservableObject {
         try await eventStore.requestFullAccessToEvents()
     }
 
-    private func courseListCalendar() throws -> EKCalendar {
+    private func courseMateCalendar() throws -> EKCalendar {
         if let identifier = defaults.string(forKey: calendarIdentifierKey),
            let calendar = eventStore.calendar(withIdentifier: identifier) {
             return calendar
         }
 
         let calendar = EKCalendar(for: .event, eventStore: eventStore)
-        calendar.title = "CourseList"
+        calendar.title = "CourseMate"
         calendar.cgColor = CGColor(red: 0.18, green: 0.50, blue: 0.93, alpha: 1)
 
         if let localSource = eventStore.sources.first(where: { $0.sourceType == .local }) {
@@ -201,8 +201,8 @@ final class SystemCalendarSyncController: ObservableObject {
 
     private func courseNotes(for instance: ScheduledCourseInstance) -> String {
         if instance.course.instructor.isEmpty {
-            return "Synced from CourseList"
+            return "Synced from CourseMate"
         }
-        return "Instructor: \(instance.course.instructor)\nSynced from CourseList"
+        return "Instructor: \(instance.course.instructor)\nSynced from CourseMate"
     }
 }

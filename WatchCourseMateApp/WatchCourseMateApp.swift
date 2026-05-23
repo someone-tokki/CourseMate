@@ -2,7 +2,7 @@ import SharedCourseKit
 import SwiftUI
 
 @main
-struct WatchCourseList_For_IOSApp: App {
+struct WatchCourseMateApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var syncController = WatchCourseCatalogSyncController()
 

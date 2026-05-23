@@ -21,6 +21,6 @@
 	<key>WKApplication</key>
 	<true/>
 	<key>WKCompanionAppBundleIdentifier</key>
-	<string>com.example.courselistforios</string>
+	<string>com.example.coursemate</string>
 </dict>
 </plist>

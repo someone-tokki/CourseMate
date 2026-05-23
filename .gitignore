@@ -2,6 +2,7 @@
 
 # Xcode
 DerivedData/
+DerivedData*/
 *.xcodeproj/
 *.xcuserstate
 *.moved-aside
@@ -21,3 +22,6 @@ Package.resolved
 
 # Local environment
 *.swp
+
+# Local promotional/exported assets
+Promo/

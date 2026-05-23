@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct CourseList_For_IOSApp: App {
+struct CourseMateApp: App {
     @StateObject private var store: CourseStore
     @StateObject private var appSettings = AppSettings()
     @StateObject private var catalogSyncController: CourseCatalogSyncController

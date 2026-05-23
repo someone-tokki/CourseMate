@@ -10,7 +10,7 @@ final class NotificationScheduler: ObservableObject {
     @Published private(set) var lastErrorMessage: String?
 
     private let center = UNUserNotificationCenter.current()
-    private let reminderIdentifierPrefix = "course-list-reminder."
+    private let reminderIdentifierPrefix = "coursemate-reminder."
     private let scheduleHorizonDays = 60
     private let maximumPendingReminders = 60
 
@@ -38,7 +38,7 @@ final class NotificationScheduler: ObservableObject {
 
     func reschedule(catalog: CourseCatalog, settings appSettings: AppSettings) async {
         await refreshStatus()
-        await removeScheduledCourseListReminders()
+        await removeScheduledCourseMateReminders()
 
         let settings = NotificationSchedulingSettings(appSettings: appSettings)
         guard settings.notificationsEnabled, settings.reminderScope != .none, canScheduleNotifications else {
@@ -64,7 +64,7 @@ final class NotificationScheduler: ObservableObject {
         pendingReminderCount = requests.filter { $0.identifier.hasPrefix(reminderIdentifierPrefix) }.count
     }
 
-    private func removeScheduledCourseListReminders() async {
+    private func removeScheduledCourseMateReminders() async {
         let requests = await center.pendingNotificationRequests()
         let identifiers = requests
             .map(\.identifier)
