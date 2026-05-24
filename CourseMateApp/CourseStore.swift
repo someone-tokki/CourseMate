@@ -157,6 +157,18 @@ final class CourseStore: ObservableObject {
         persist()
     }
 
+    func importCourses(_ courses: [Course]) {
+        guard !courses.isEmpty else { return }
+        for course in courses {
+            if let index = catalog.courses.firstIndex(where: { $0.id == course.id }) {
+                catalog.courses[index] = course
+            } else {
+                catalog.courses.append(course)
+            }
+        }
+        persist()
+    }
+
     func deleteCourse(_ course: Course) {
         catalog.courses.removeAll { $0.id == course.id }
         catalog.replacementClasses.removeAll { $0.courseID == course.id }
