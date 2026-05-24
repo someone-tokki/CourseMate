@@ -98,7 +98,7 @@ struct EventManagementView: View {
                     Label("\(text.addEventToCategoryPrefix)\(category.name)", systemImage: "plus.circle")
                 }
 
-                let events = store.events(for: category)
+                let events = store.events(for: category, includeCompleted: !appSettings.hidesCompletedEvents)
                 if events.isEmpty {
                     Text(text.noEventsInCategory)
                         .font(.caption)
@@ -381,7 +381,7 @@ private struct EventCategoryEditorView: View {
                 }
             }
 
-            if !draft.isNewCategory, !appSettings.hidesCompletedEvents {
+            if !draft.isNewCategory {
                 Section(text.historicalEventsSection) {
                     let events = store.historicalEvents(for: draft.makeCategory())
                     if events.isEmpty {

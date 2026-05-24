@@ -92,7 +92,12 @@ struct ScheduleWeekView: View {
     }
 
     private var instances: [ScheduledCourseInstance] {
-        CourseSchedule.instances(inWeekContaining: weekAnchorDate, catalog: store.catalog, calendar: calendar)
+        CourseSchedule.instances(
+            inWeekContaining: weekAnchorDate,
+            catalog: store.catalog,
+            calendar: calendar,
+            includeCompletedEvents: !appSettings.hidesCompletedEvents
+        )
             .filter { instance in
                 if case .event = instance.source {
                     return appSettings.globallyShowsEventsInTimetable
@@ -704,9 +709,12 @@ struct ScheduleWeekView: View {
 
         if case .event(let event, _) = instance.source {
             Button {
-                store.setEventCompleted(event, isCompleted: true)
+                store.setEventCompleted(event, isCompleted: !event.isCompleted)
             } label: {
-                Label(text.markEventCompletedAction, systemImage: "checkmark.circle")
+                Label(
+                    event.isCompleted ? text.markEventPendingAction : text.markEventCompletedAction,
+                    systemImage: event.isCompleted ? "circle" : "checkmark.circle"
+                )
             }
 
             Button(role: .destructive) {
@@ -859,6 +867,7 @@ private struct CourseBlock: View {
                 .font(.system(size: titleFontSize, weight: .semibold, design: .rounded))
                 .lineLimit(isShortBlock ? 1 : 2)
                 .minimumScaleFactor(0.78)
+                .strikethrough(isCompletedEvent)
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -901,11 +910,12 @@ private struct CourseBlock: View {
         .overlay {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(
-                    accentColor.opacity(isEvent ? 0.88 : 0.68),
+                    accentColor.opacity(isCompletedEvent ? 0.34 : (isEvent ? 0.88 : 0.68)),
                     style: StrokeStyle(lineWidth: isEvent ? 1.4 : 1, dash: isEvent ? [4, 3] : [])
                 )
         }
         .contentShape(RoundedRectangle(cornerRadius: 8))
+        .opacity(isCompletedEvent ? 0.58 : 1)
     }
 
     private var timeRange: String {
@@ -919,6 +929,13 @@ private struct CourseBlock: View {
     private func timeText(for date: Date) -> String {
         let components = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: date)
         return String(format: "%02d:%02d", components.hour ?? 0, components.minute ?? 0)
+    }
+
+    private var isCompletedEvent: Bool {
+        if case .event(let event, _) = instance.source {
+            return event.isCompleted
+        }
+        return false
     }
 }
 

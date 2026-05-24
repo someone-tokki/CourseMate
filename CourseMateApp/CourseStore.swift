@@ -47,11 +47,16 @@ final class CourseStore: ObservableObject {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    func events(for category: EventCategory) -> [CourseEvent] {
+    func events(for category: EventCategory, includeCompleted: Bool = false) -> [CourseEvent] {
         return catalog.events
             .filter { $0.categoryID == category.id }
-            .filter { !$0.isCompleted }
-            .sorted { $0.happensAt < $1.happensAt }
+            .filter { includeCompleted || !$0.isCompleted }
+            .sorted { left, right in
+                if left.isCompleted != right.isCompleted {
+                    return !left.isCompleted
+                }
+                return left.happensAt < right.happensAt
+            }
     }
 
     func historicalEvents(for category: EventCategory) -> [CourseEvent] {

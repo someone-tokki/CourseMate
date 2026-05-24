@@ -649,6 +649,7 @@ struct AppText {
     var editAction: String { localized("编辑", "Edit") }
     var hideCourseFromScheduleAction: String { localized("从课表隐藏", "Hide from Schedule") }
     var markEventCompletedAction: String { localized("标记为完成", "Mark Completed") }
+    var markEventPendingAction: String { localized("标记为未完成", "Mark Pending") }
     var discardChangesAlertTitle: String { localized("放弃更改？", "Discard Changes?") }
     var discardChangesMessage: String { localized("未保存的更改会丢失。", "Your unsaved changes will be lost.") }
     var discardChangesButton: String { localized("放弃更改", "Discard Changes") }

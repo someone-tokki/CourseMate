@@ -287,6 +287,19 @@ let completedEventInstances = CourseSchedule.instances(
 
 expect(completedEventInstances.isEmpty, "completed events should not be returned for the timetable")
 
+let visibleCompletedEventInstances = CourseSchedule.instances(
+    inWeekContaining: date("2026-05-18T12:00:00Z"),
+    catalog: CourseCatalog(
+        semesters: [semester],
+        eventCategories: [visibleEventCategory],
+        events: [completedPointEvent]
+    ),
+    calendar: calendar,
+    includeCompletedEvents: true
+)
+
+expect(visibleCompletedEventInstances.count == 1, "completed events should be returned when explicitly included")
+
 let nextAfterCancelled = CourseSchedule.nextCourse(
     after: date("2026-05-18T07:30:00Z"),
     catalog: CourseCatalog(

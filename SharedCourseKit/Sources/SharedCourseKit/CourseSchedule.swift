@@ -22,10 +22,17 @@ public enum CourseSchedule {
         inWeekContaining date: Date,
         catalog: CourseCatalog,
         calendar: Calendar = .autoupdatingCurrent,
-        eventVisibilitySurface: EventVisibilitySurface = .timetable
+        eventVisibilitySurface: EventVisibilitySurface = .timetable,
+        includeCompletedEvents: Bool = false
     ) -> [ScheduledCourseInstance] {
         let week = weekInterval(containing: date, calendar: calendar)
-        return instances(in: week, catalog: catalog, calendar: calendar, eventVisibilitySurface: eventVisibilitySurface)
+        return instances(
+            in: week,
+            catalog: catalog,
+            calendar: calendar,
+            eventVisibilitySurface: eventVisibilitySurface,
+            includeCompletedEvents: includeCompletedEvents
+        )
     }
 
     public static func weekNumber(
@@ -58,7 +65,8 @@ public enum CourseSchedule {
         in interval: DateInterval,
         catalog: CourseCatalog,
         calendar: Calendar = .autoupdatingCurrent,
-        eventVisibilitySurface: EventVisibilitySurface = .timetable
+        eventVisibilitySurface: EventVisibilitySurface = .timetable,
+        includeCompletedEvents: Bool = false
     ) -> [ScheduledCourseInstance] {
         guard let semester = catalog.activeSemester else { return [] }
 
@@ -101,6 +109,7 @@ public enum CourseSchedule {
             catalog: catalog,
             semester: semester,
             surface: eventVisibilitySurface,
+            includeCompletedEvents: includeCompletedEvents,
             calendar: calendar
         )
 
@@ -113,6 +122,7 @@ public enum CourseSchedule {
         catalog: CourseCatalog,
         calendar: Calendar = .autoupdatingCurrent,
         eventVisibilitySurface: EventVisibilitySurface = .timetable,
+        includeCompletedEvents: Bool = false,
         displayPolicy: NextItemDisplayPolicy? = nil
     ) -> ScheduledCourseInstance? {
         let fallbackSearchEnd = calendar.date(byAdding: .day, value: 21, to: date) ?? date.addingTimeInterval(21 * 24 * 60 * 60)
@@ -120,7 +130,13 @@ public enum CourseSchedule {
         let searchEnd = searchEnd(for: date, fullSearchEnd: fullSearchEnd, calendar: calendar, displayPolicy: displayPolicy)
         let interval = DateInterval(start: date, end: searchEnd)
 
-        return instances(in: interval, catalog: catalog, calendar: calendar, eventVisibilitySurface: eventVisibilitySurface)
+        return instances(
+            in: interval,
+            catalog: catalog,
+            calendar: calendar,
+            eventVisibilitySurface: eventVisibilitySurface,
+            includeCompletedEvents: includeCompletedEvents
+        )
             .filter { displayDeadline(for: $0, policy: displayPolicy) > date }
             .min { left, right in
                 if left.startDate == right.startDate {
@@ -134,9 +150,16 @@ public enum CourseSchedule {
         after date: Date = Date(),
         catalog: CourseCatalog,
         calendar: Calendar = .autoupdatingCurrent,
-        eventVisibilitySurface: EventVisibilitySurface = .timetable
+        eventVisibilitySurface: EventVisibilitySurface = .timetable,
+        includeCompletedEvents: Bool = false
     ) -> [ScheduledCourseInstance] {
-        coursesToday(on: date, catalog: catalog, calendar: calendar, eventVisibilitySurface: eventVisibilitySurface)
+        coursesToday(
+            on: date,
+            catalog: catalog,
+            calendar: calendar,
+            eventVisibilitySurface: eventVisibilitySurface,
+            includeCompletedEvents: includeCompletedEvents
+        )
             .filter { $0.endDate > date }
     }
 
@@ -144,13 +167,20 @@ public enum CourseSchedule {
         on date: Date = Date(),
         catalog: CourseCatalog,
         calendar: Calendar = .autoupdatingCurrent,
-        eventVisibilitySurface: EventVisibilitySurface = .timetable
+        eventVisibilitySurface: EventVisibilitySurface = .timetable,
+        includeCompletedEvents: Bool = false
     ) -> [ScheduledCourseInstance] {
         let startOfDay = calendar.startOfDay(for: date)
         let endOfDay = calendar.date(byAdding: .day, value: 1, to: startOfDay) ?? date.addingTimeInterval(24 * 60 * 60)
         let interval = DateInterval(start: startOfDay, end: endOfDay)
 
-        return instances(in: interval, catalog: catalog, calendar: calendar, eventVisibilitySurface: eventVisibilitySurface)
+        return instances(
+            in: interval,
+            catalog: catalog,
+            calendar: calendar,
+            eventVisibilitySurface: eventVisibilitySurface,
+            includeCompletedEvents: includeCompletedEvents
+        )
             .sorted { left, right in
                 if left.startDate == right.startDate {
                     return left.course.name < right.course.name
@@ -316,6 +346,7 @@ public enum CourseSchedule {
         catalog: CourseCatalog,
         semester: Semester,
         surface: EventVisibilitySurface,
+        includeCompletedEvents: Bool,
         calendar: Calendar
     ) -> [ScheduledCourseInstance] {
         let categories = Dictionary(uniqueKeysWithValues: catalog.eventCategories.map { ($0.id, $0) })
@@ -323,7 +354,7 @@ public enum CourseSchedule {
         return catalog.events.compactMap { event in
             guard let category = categories[event.categoryID],
                   category.isVisible(on: surface),
-                  !event.isCompleted,
+                  includeCompletedEvents || !event.isCompleted,
                   event.semesterID == nil || event.semesterID == semester.id
             else { return nil }
 
