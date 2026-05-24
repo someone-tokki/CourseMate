@@ -219,7 +219,7 @@ struct SettingsView: View {
         Section {
             settingsLink(
                 title: text.localized("关于与维护", "About & Maintenance"),
-                subtitle: "v0.1",
+                subtitle: appVersionText,
                 systemImage: "info.circle.fill",
                 tint: .gray,
                 destination: settingsPage(title: text.localized("关于与维护", "About & Maintenance")) {
@@ -548,7 +548,7 @@ struct SettingsView: View {
     private var aboutSection: some View {
         Section(text.localized("关于与维护", "About & Maintenance")) {
             LabeledContent(text.localized("版本", "Version")) {
-                Text("v0.1")
+                Text(appVersionText)
             }
 
             LabeledContent(text.localized("隐私说明", "Privacy")) {
@@ -629,6 +629,11 @@ struct SettingsView: View {
         }
 
         return visibleSurfaces.joined(separator: " · ")
+    }
+
+    private var appVersionText: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        return "v\(version ?? "1.0.0")"
     }
 
     private var notificationStatusText: String {
