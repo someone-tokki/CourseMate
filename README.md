@@ -15,6 +15,7 @@ CourseMate 是一个面向 iPhone、Apple Watch 和 Widget 的课程表管理 Ap
 - iOS Widget：支持小/中尺寸，可按设置展示下一节课、下一事件或两者中的最近项目，并可设置仅显示当日日程、持续项目切换百分比和时间点事件保留时间。
 - Apple Watch App 与 Watch Widget：通过 WatchConnectivity 从 iPhone 同步课程表数据；Watch App 激活时会主动请求最新数据，并刷新 Watch 侧 Widget。
 - App 图标资源：包含 iOS App 和 watchOS App 的 AppIcon asset catalog。
+- 隐私与发布配置：包含 `PRIVACY.md`、App/Widget 显示名配置和非豁免加密声明。
 
 ## 项目结构
 
