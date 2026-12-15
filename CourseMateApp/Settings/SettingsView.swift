@@ -51,6 +51,13 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 languageSection
+                Section {
+                    NavigationLink {
+                        DataBackupView()
+                    } label: {
+                        Label(text.localized("数据与备份", "Data & Backups"), systemImage: "externaldrive.badge.checkmark")
+                    }
+                }
                 courseImportSection
                 primarySettingsSection
                 connectedSettingsSection
@@ -331,7 +338,7 @@ struct SettingsView: View {
             if notificationScheduler.authorizationStatus == .notDetermined {
                 Button {
                     Task {
-                        await notificationScheduler.requestAuthorization(catalog: store.catalog, settings: appSettings)
+                        await notificationScheduler.requestAuthorization(store: store, settings: appSettings)
                     }
                 } label: {
                     Label(text.localized("允许通知", "Allow Notifications"), systemImage: "bell.badge")
@@ -633,7 +640,7 @@ struct SettingsView: View {
 
     private var appVersionText: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        return "v\(version ?? "1.0.0")"
+        return "v\(version ?? "1.1.0")"
     }
 
     private var notificationStatusText: String {
@@ -702,7 +709,7 @@ struct SettingsView: View {
                 return
             }
 
-            courseImportPreview = CourseImportParser.parse(csv, semester: semester)
+            courseImportPreview = CourseImportParser.parse(csv, semester: semester, existing: store.coursesForSelectedSemester)
         } catch {
             showImportStatus(text.localized("无法读取 CSV 文件：\(error.localizedDescription)", "Could not read the CSV file: \(error.localizedDescription)"))
         }
@@ -721,7 +728,7 @@ struct SettingsView: View {
         }
 
         isShowingPastedCourseCSVImporter = false
-        courseImportPreview = CourseImportParser.parse(trimmed, semester: semester)
+        courseImportPreview = CourseImportParser.parse(trimmed, semester: semester, existing: store.coursesForSelectedSemester)
     }
 
     private func showImportStatus(_ message: String) {

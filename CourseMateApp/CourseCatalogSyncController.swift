@@ -9,8 +9,10 @@ final class CourseCatalogSyncController: NSObject, ObservableObject, @unchecked 
 
     private let session: WCSession?
     private let appGroupIdentifier: String
-    private var latestCatalog: CourseCatalog?
-    private var pendingCatalog: CourseCatalog?
+    // WCSession may request a reply off the main thread.
+    private let lock = NSLock()
+    private var snapshot: WatchSnapshot?
+    private var latest: WatchSnapshot? { lock.withLock { snapshot } }
     private static let watchSyncScopeKey = "settings.watch.syncScope"
     private static let globallyShowsEventsOnWatchKey = "settings.events.globalWatch"
 
@@ -20,93 +22,43 @@ final class CourseCatalogSyncController: NSObject, ObservableObject, @unchecked 
         super.init()
     }
 
-    func start(with catalog: CourseCatalog) {
-        latestCatalog = catalog
-
-        guard let session else {
-            updateDebugStatus("WatchConnectivity is not supported")
-            return
-        }
+    @MainActor func start(with catalog: CourseCatalog) {
+        guard let session else { debugStatus = "Watch unavailable"; return }
         session.delegate = self
-        session.activate()
-        updateDebugStatus("Activating WatchConnectivity")
+        send(catalog)
+        if session.activationState != .activated { session.activate() }
     }
 
-    func send(_ catalog: CourseCatalog) {
-        latestCatalog = catalog
-
-        guard let session, session.activationState == .activated else {
-            pendingCatalog = catalog
-            updateDebugStatus("Waiting for WatchConnectivity activation")
-            return
-        }
-
-        deliver(catalog, using: session)
-    }
-
-    private func deliver(_ catalog: CourseCatalog, using session: WCSession) {
-        guard session.isPaired else {
-            pendingCatalog = catalog
-            updateDebugStatus("Apple Watch is not paired")
-            return
-        }
-
-        if !session.isWatchAppInstalled {
-            pendingCatalog = catalog
-            updateDebugStatus("Watch app is not installed")
-            return
-        }
-
+    @MainActor func send(_ catalog: CourseCatalog) {
+        guard let session else { return }
         do {
-            let payload = try Self.payload(for: catalogForCurrentSettings(catalog), appGroupIdentifier: appGroupIdentifier)
-            try session.updateApplicationContext(payload)
-            session.transferUserInfo(payload)
-
-            if session.isReachable {
-                session.sendMessage(payload, replyHandler: nil, errorHandler: nil)
-            }
-
-            pendingCatalog = nil
-            markSynced()
+            let shared = try CourseStorage.sharedDefaults(appGroupIdentifier)
+            let previous = shared.integer(forKey: WatchSnapshot.revisionKey)
+            let revision = max(previous + 1, Int(Date().timeIntervalSince1970 * 1000))
+            let next = WatchSnapshot(
+                data: try CourseStorage.encodedCatalogData(catalogForCurrentSettings(catalog)),
+                revision: revision, policy: NextItemDisplayPolicy.load(appGroupIdentifier: appGroupIdentifier)
+            )
+            shared.set(revision, forKey: WatchSnapshot.revisionKey)
+            lock.withLock { snapshot = next }
+            deliverLatest(using: session)
         } catch {
-            updateDebugStatus("Failed to sync course catalog: \(error.localizedDescription)")
-            assertionFailure("Failed to sync course catalog to Apple Watch: \(error)")
+            debugStatus = error.localizedDescription
         }
     }
 
-    private func replyWithLatestCatalog(_ replyHandler: ([String: Any]) -> Void) {
-        let catalog = catalogForCurrentSettings(latestCatalog ?? CourseStorage.loadCatalog(appGroupIdentifier: appGroupIdentifier))
-
+    @MainActor private func deliverLatest(using session: WCSession) {
+        guard let latest else { return }
+        guard session.activationState == .activated else { debugStatus = "Waiting for activation"; return }
+        guard session.isPaired else { debugStatus = "Apple Watch is not paired"; return }
+        guard session.isWatchAppInstalled else { debugStatus = "Watch app is not installed"; return }
         do {
-            replyHandler(try Self.payload(for: catalog, appGroupIdentifier: appGroupIdentifier))
+            // Application context replaces pending updates. Avoid queuing every intermediate edit.
+            try session.updateApplicationContext(latest.message)
+            debugStatus = "Waiting for Watch confirmation"
         } catch {
-            assertionFailure("Failed to encode course catalog reply: \(error)")
-            replyHandler([:])
+            debugStatus = error.localizedDescription
         }
-    }
-
-    private func sendLatestCatalogMessage(using session: WCSession) {
-        let catalog = latestCatalog ?? CourseStorage.loadCatalog(appGroupIdentifier: appGroupIdentifier)
-
-        do {
-            let payload = try Self.payload(for: catalogForCurrentSettings(catalog), appGroupIdentifier: appGroupIdentifier)
-            session.sendMessage(payload, replyHandler: nil, errorHandler: nil)
-            pendingCatalog = nil
-            markSynced()
-        } catch {
-            updateDebugStatus("Failed to reply to Apple Watch: \(error.localizedDescription)")
-            assertionFailure("Failed to encode course catalog message: \(error)")
-        }
-    }
-
-    private static func payload(for catalog: CourseCatalog, appGroupIdentifier: String) throws -> [String: Any] {
-        let displayPolicy = NextItemDisplayPolicy.load(appGroupIdentifier: appGroupIdentifier)
-        return [
-            CourseStorage.catalogTransferDataKey: try CourseStorage.encodedCatalogData(catalog),
-            NextItemDisplayPolicy.durationProgressPercentageKey: displayPolicy.durationProgressPercentage,
-            NextItemDisplayPolicy.pointEventGraceMinutesKey: displayPolicy.pointEventGraceMinutes,
-            NextItemDisplayPolicy.onlyShowsTodayKey: displayPolicy.onlyShowsToday
-        ]
     }
 
     private func catalogForCurrentSettings(_ catalog: CourseCatalog) -> CourseCatalog {
@@ -138,60 +90,41 @@ final class CourseCatalogSyncController: NSObject, ObservableObject, @unchecked 
         return filteredCatalog
     }
 
-    private func markSynced() {
-        DispatchQueue.main.async {
-            self.lastSyncDate = Date()
-            self.debugStatus = "Synced"
-        }
-    }
-
-    private func updateDebugStatus(_ status: String) {
-        DispatchQueue.main.async {
-            self.debugStatus = status
-        }
-    }
 }
 
 extension CourseCatalogSyncController: WCSessionDelegate {
-    func session(
-        _ session: WCSession,
-        activationDidCompleteWith activationState: WCSessionActivationState,
-        error: Error?
-    ) {
-        guard activationState == .activated else {
-            updateDebugStatus(error?.localizedDescription ?? "WatchConnectivity activation failed")
-            return
+    func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
+        let message = error?.localizedDescription
+        Task { @MainActor in
+            if let message { self.debugStatus = message }
+            else if let active = self.session { self.deliverLatest(using: active) }
         }
-        updateDebugStatus("WatchConnectivity activated")
-        deliver(pendingCatalog ?? latestCatalog ?? CourseStorage.loadCatalog(appGroupIdentifier: appGroupIdentifier), using: session)
     }
 
     func sessionDidBecomeInactive(_ session: WCSession) {}
-
-    func sessionDidDeactivate(_ session: WCSession) {
-        session.activate()
-    }
+    func sessionDidDeactivate(_ session: WCSession) { session.activate() }
 
     func sessionWatchStateDidChange(_ session: WCSession) {
-        guard session.activationState == .activated, let catalog = pendingCatalog ?? latestCatalog else { return }
-        deliver(catalog, using: session)
+        Task { @MainActor in
+            if let active = self.session { self.deliverLatest(using: active) }
+        }
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
-        guard message["requestCatalog"] as? Bool == true else { return }
-        sendLatestCatalogMessage(using: session)
+        if let revision = message[WatchSnapshot.acknowledgementKey] as? Int {
+            Task { @MainActor in
+                guard self.latest?.revision == revision else { return }
+                self.lastSyncDate = Date()
+                self.debugStatus = "Synced"
+            }
+        } else if message["requestCatalog"] as? Bool == true, let latest {
+            session.sendMessage(latest.message, replyHandler: nil, errorHandler: nil)
+        }
     }
 
-    func session(
-        _ session: WCSession,
-        didReceiveMessage message: [String: Any],
-        replyHandler: @escaping ([String: Any]) -> Void
-    ) {
-        guard message["requestCatalog"] as? Bool == true else {
-            replyHandler([:])
-            return
-        }
-
-        replyWithLatestCatalog(replyHandler)
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any],
+                 replyHandler: @escaping ([String: Any]) -> Void) {
+        guard message["requestCatalog"] as? Bool == true, let latest else { replyHandler([:]); return }
+        replyHandler(latest.message)
     }
 }

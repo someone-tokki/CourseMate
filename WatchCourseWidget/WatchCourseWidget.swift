@@ -5,6 +5,7 @@ import WidgetKit
 struct WatchNextCourseEntry: TimelineEntry {
     let date: Date
     let nextCourse: ScheduledCourseInstance?
+    var unavailable = false
 }
 
 private enum WatchWidgetSettings {
@@ -26,7 +27,10 @@ struct WatchNextCourseProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (WatchNextCourseEntry) -> Void) {
-        let catalog = CourseStorage.loadCatalog()
+        guard let catalog = try? CourseStorage.readCatalog() else {
+            completion(WatchNextCourseEntry(date: Date(), nextCourse: nil, unavailable: true))
+            return
+        }
         completion(
             WatchNextCourseEntry(
                 date: Date(),
@@ -40,7 +44,11 @@ struct WatchNextCourseProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<WatchNextCourseEntry>) -> Void) {
-        let catalog = CourseStorage.loadCatalog()
+        guard let catalog = try? CourseStorage.readCatalog() else {
+            let entry = WatchNextCourseEntry(date: Date(), nextCourse: nil, unavailable: true)
+            completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(900))))
+            return
+        }
         let now = Date()
         let displayPolicy = WatchWidgetSettings.displayPolicy
         let nextCourse = CourseSchedule.nextCourse(after: now, catalog: catalog, eventVisibilitySurface: .watch, displayPolicy: displayPolicy)
@@ -85,7 +93,9 @@ private struct WatchNextCourseWidgetView: View {
 
     var body: some View {
         Group {
-            if let nextCourse = entry.nextCourse {
+            if entry.unavailable {
+                Label("请打开 CourseMate 检查课表", systemImage: "calendar.badge.exclamationmark")
+            } else if let nextCourse = entry.nextCourse {
                 switch family {
                 case .accessoryInline:
                     Label(inlineTitle(for: nextCourse), systemImage: icon(for: nextCourse))
@@ -167,7 +177,8 @@ private struct WatchNextCourseWidgetView: View {
     }
 
     private func timeRange(for nextCourse: ScheduledCourseInstance) -> String {
-        "\(nextCourse.startDate.formatted(date: .omitted, time: .shortened))-\(nextCourse.endDate.formatted(date: .omitted, time: .shortened))"
+        if CourseSchedule.isPointEvent(nextCourse) { return nextCourse.startDate.formatted(date: .omitted, time: .shortened) }
+        return "\(nextCourse.startDate.formatted(date: .omitted, time: .shortened))-\(nextCourse.endDate.formatted(date: .omitted, time: .shortened))"
     }
 
     private func displayLocation(for nextCourse: ScheduledCourseInstance) -> String? {

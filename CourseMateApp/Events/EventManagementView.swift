@@ -38,12 +38,13 @@ struct EventManagementView: View {
                 }
             }
             .sheet(item: $eventRoute) { route in
+                let semester = route.event == nil ? store.selectedSemester : store.catalog.semesters.first { $0.id == route.event?.semesterID }
                 EventEditorView(
                     event: route.event,
                     category: route.category,
                     categories: store.eventCategories,
-                    semester: store.selectedSemester,
-                    courses: store.coursesForSelectedSemester
+                    semester: semester,
+                    courses: store.catalog.courses.filter { $0.semesterID == semester?.id || $0.id == route.event?.courseID }
                 ) { event in
                     store.upsertEvent(event)
                 } onDelete: {
@@ -52,13 +53,8 @@ struct EventManagementView: View {
                     }
                 }
             }
-            .onAppear {
-                openRequestedEventIfNeeded()
-            }
-            .onChange(of: eventToEdit) {
-                openRequestedEventIfNeeded()
-            }
         }
+        .onChange(of: eventToEdit, initial: true) { _, _ in openRequestedEventIfNeeded() }
     }
 
     private var categorySection: some View {
@@ -118,9 +114,7 @@ struct EventManagementView: View {
                         )
                     }
                     .onDelete { offsets in
-                        offsets
-                            .map { events[$0] }
-                            .forEach(store.deleteEvent)
+                        if let index = offsets.first { store.pendingDeletion = .event(events[index]) }
                     }
                 }
             } header: {
@@ -204,7 +198,8 @@ private struct EventRow: View {
                 Image(systemName: event.isCompleted ? "checkmark.circle.fill" : "circle")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(event.isCompleted ? Color(hex: category.colorHex) : .secondary)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(event.isCompleted ? text.completedEventAccessibility : text.pendingEventAccessibility)
@@ -314,10 +309,10 @@ private struct EventCategoryEditorView: View {
         onDelete: (() -> Void)? = nil
     ) {
         let draftPersistenceKey = Self.persistenceKey(category: category)
-        let initialDraft = DraftPersistence.load(EventCategoryDraft.self, for: draftPersistenceKey)
-            ?? EventCategoryDraft(category: category)
+        let baseDraft = EventCategoryDraft(category: category)
+        let initialDraft = DraftPersistence.load(EventCategoryDraft.self, for: draftPersistenceKey) ?? baseDraft
         _draft = State(initialValue: initialDraft)
-        _originalDraft = State(initialValue: EventCategoryDraft(category: category))
+        _originalDraft = State(initialValue: baseDraft)
         self.draftPersistenceKey = draftPersistenceKey
         self.isPresentedModally = isPresentedModally
         self.onSave = onSave
@@ -414,15 +409,18 @@ private struct EventCategoryEditorView: View {
             }
         }
         .navigationTitle(draft.isNewCategory ? text.newEventCategoryTitle : text.editEventCategoryTitle)
+        .interactiveDismissDisabled(hasUnsavedChanges)
         .alert(text.deleteEventCategoryAlertTitle, isPresented: $isConfirmingDelete) {
             Button(text.deleteButton, role: .destructive) {
-                DraftPersistence.clear(draftPersistenceKey)
                 onDelete?()
+                guard !store.saveFailed else { return }
+                DraftPersistence.clear(draftPersistenceKey)
                 dismiss()
             }
             Button(text.cancelButton, role: .cancel) {}
         } message: {
-            Text(text.deleteEventCategoryMessage)
+            let count = store.catalog.events.filter { $0.categoryID == draft.id }.count
+            Text(text.localized("将同时删除该分类下的 \(count) 个事件。", "This will also remove \(count) events."))
         }
         .alert(text.discardChangesAlertTitle, isPresented: $isConfirmingDiscard) {
             Button(text.discardChangesButton, role: .destructive) {
@@ -444,9 +442,10 @@ private struct EventCategoryEditorView: View {
 
             ToolbarItem(placement: .confirmationAction) {
                 Button(text.saveButton) {
+                    onSave(draft.makeCategory())
+                    guard !store.saveFailed else { return }
                     originalDraft = draft
                     DraftPersistence.clear(draftPersistenceKey)
-                    onSave(draft.makeCategory())
                     dismiss()
                 }
                 .disabled(!draft.canSave)
@@ -484,6 +483,7 @@ private struct EventCategoryEditorView: View {
 }
 
 private struct EventEditorView: View {
+    @EnvironmentObject private var store: CourseStore
     @EnvironmentObject private var appSettings: AppSettings
     @Environment(\.dismiss) private var dismiss
     @State private var draft: EventDraft
@@ -507,11 +507,19 @@ private struct EventEditorView: View {
         onSave: @escaping (CourseEvent) -> Void,
         onDelete: (() -> Void)? = nil
     ) {
-        let draftPersistenceKey = Self.persistenceKey(event: event, category: category)
-        let initialDraft = DraftPersistence.load(EventDraft.self, for: draftPersistenceKey)
-            ?? EventDraft(event: event, category: category, semester: semester)
+        let oldKey = Self.persistenceKey(event: event, category: category)
+        let draftPersistenceKey = event == nil ? oldKey + "." + (semester?.id.uuidString ?? "none") : oldKey
+        let baseDraft = EventDraft(event: event, category: category, semester: semester)
+        if event == nil, let legacy = DraftPersistence.load(EventDraft.self, for: oldKey),
+           legacy.semesterID == semester?.id, DraftPersistence.load(EventDraft.self, for: draftPersistenceKey) == nil {
+            DraftPersistence.save(legacy, for: draftPersistenceKey)
+            if DraftPersistence.load(EventDraft.self, for: draftPersistenceKey) != nil { DraftPersistence.clear(oldKey) }
+        }
+        var initialDraft = DraftPersistence.load(EventDraft.self, for: draftPersistenceKey) ?? baseDraft
+        initialDraft.semesterID = baseDraft.semesterID
+        if !courses.contains(where: { $0.id == initialDraft.courseID }) { initialDraft.courseID = nil }
         _draft = State(initialValue: initialDraft)
-        _originalDraft = State(initialValue: EventDraft(event: event, category: category, semester: semester))
+        _originalDraft = State(initialValue: baseDraft)
         self.draftPersistenceKey = draftPersistenceKey
         self.categories = categories
         self.semester = semester
@@ -596,8 +604,9 @@ private struct EventEditorView: View {
             .interactiveDismissDisabled(hasUnsavedChanges)
             .alert(text.deleteEventAlertTitle, isPresented: $isConfirmingDelete) {
                 Button(text.deleteButton, role: .destructive) {
-                    DraftPersistence.clear(draftPersistenceKey)
                     onDelete?()
+                    guard !store.saveFailed else { return }
+                    DraftPersistence.clear(draftPersistenceKey)
                     dismiss()
                 }
                 Button(text.cancelButton, role: .cancel) {}
@@ -623,12 +632,13 @@ private struct EventEditorView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(text.saveButton) {
                         let event = draft.makeEvent(semester: semester)
+                        onSave(event)
+                        guard !store.saveFailed else { return }
                         originalDraft = draft
                         DraftPersistence.clear(draftPersistenceKey)
-                        onSave(event)
                         dismiss()
                     }
-                    .disabled(!draft.canSave || categories.isEmpty)
+                    .disabled(!draft.canSave || !categories.contains(where: { $0.id == draft.categoryID }) || (draft.courseID != nil && !courses.contains(where: { $0.id == draft.courseID && $0.semesterID == draft.semesterID })))
                 }
             }
             .onChange(of: draft) { _, newValue in

@@ -77,20 +77,16 @@ struct CourseManagementView: View {
                     } onDelete: {
                         store.deleteCourse(course)
                     }
+                    .id(courseID)
                 } else {
                     ContentUnavailableView(text.courseNotFoundTitle, systemImage: "questionmark.folder", description: Text(text.courseNotFoundDescription))
                 }
-            }
-            .onAppear {
-                openRequestedCourseIfNeeded()
-            }
-            .onChange(of: courseToEdit) {
-                openRequestedCourseIfNeeded()
             }
             .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { date in
                 currentDate = date
             }
         }
+        .onChange(of: courseToEdit, initial: true) { _, _ in openRequestedCourseIfNeeded() }
     }
 
     private var replacementClassSection: some View {
@@ -129,9 +125,7 @@ struct CourseManagementView: View {
                         }
                     }
                     .onDelete { offsets in
-                        offsets
-                            .map { visibleReplacementClasses[$0] }
-                            .forEach(store.deleteReplacementClass)
+                        if let index = offsets.first { store.pendingDeletion = .replacement(visibleReplacementClasses[index]) }
                     }
                 }
             }
@@ -263,9 +257,7 @@ struct CourseManagementView: View {
                     }
                 }
                 .onDelete { offsets in
-                    offsets
-                        .map { store.coursesForSelectedSemester[$0] }
-                        .forEach(store.deleteCourse)
+                    if let index = offsets.first { store.pendingDeletion = .course(store.coursesForSelectedSemester[index]) }
                 }
             }
         }
@@ -573,14 +565,6 @@ private struct CourseRow: View {
     @EnvironmentObject private var appSettings: AppSettings
     let course: Course
     let onVisibilityChanged: (Bool) -> Void
-    @State private var isVisible: Bool
-
-    init(course: Course, onVisibilityChanged: @escaping (Bool) -> Void) {
-        self.course = course
-        self.onVisibilityChanged = onVisibilityChanged
-        _isVisible = State(initialValue: course.isVisibleInSchedule)
-    }
-
     var body: some View {
         HStack(spacing: 12) {
             Circle()
@@ -602,14 +586,17 @@ private struct CourseRow: View {
 
             Spacer()
 
-            Toggle(appSettings.text.showCourseToggle, isOn: $isVisible)
-                .labelsHidden()
-                .onChange(of: isVisible) { _, newValue in
-                    onVisibilityChanged(newValue)
-                }
-                .onChange(of: course.isVisibleInSchedule) { _, newValue in
-                    isVisible = newValue
-                }
+            Button {
+                onVisibilityChanged(!course.isVisibleInSchedule)
+            } label: {
+                Image(systemName: course.isVisibleInSchedule ? "eye" : "eye.slash")
+                    .foregroundStyle(course.isVisibleInSchedule ? Color.accentColor : .secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(appSettings.text.showCourseToggle)
+            .accessibilityValue(course.isVisibleInSchedule ? appSettings.text.localized("显示", "Visible") : appSettings.text.localized("隐藏", "Hidden"))
         }
         .padding(.vertical, 4)
     }
@@ -671,7 +658,8 @@ private struct ReplacementClassRow: View {
     }
 }
 
-private struct ReplacementClassEditorView: View {
+struct ReplacementClassEditorView: View {
+    @EnvironmentObject private var store: CourseStore
     @EnvironmentObject private var appSettings: AppSettings
     @Environment(\.dismiss) private var dismiss
     @State private var draft: ReplacementClassDraft
@@ -821,8 +809,9 @@ private struct ReplacementClassEditorView: View {
         .navigationTitle(draft.isNewReplacementClass ? text.newReplacementClassTitle : text.editReplacementClassTitle)
         .alert(text.deleteReplacementClassAlertTitle, isPresented: $isConfirmingDelete) {
             Button(text.deleteButton, role: .destructive) {
-                DraftPersistence.clear(draftPersistenceKey)
                 onDelete?()
+                guard !store.saveFailed else { return }
+                DraftPersistence.clear(draftPersistenceKey)
                 dismiss()
             }
             Button(text.cancelButton, role: .cancel) {}
@@ -850,9 +839,10 @@ private struct ReplacementClassEditorView: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button(text.saveButton) {
                     if let replacementClass = draft.makeReplacementClass(selectedCourse: selectedCourse, semester: semester) {
+                        onSave(replacementClass)
+                        guard !store.saveFailed else { return }
                         originalDraft = draft
                         DraftPersistence.clear(draftPersistenceKey)
-                        onSave(replacementClass)
                         dismiss()
                     }
                 }
@@ -1164,7 +1154,8 @@ private struct ReplacementClassDraft: Codable, Equatable {
     }
 }
 
-private struct SemesterEditorView: View {
+struct SemesterEditorView: View {
+    @EnvironmentObject private var store: CourseStore
     @EnvironmentObject private var appSettings: AppSettings
     @Environment(\.dismiss) private var dismiss
     @State private var draft: SemesterDraft
@@ -1184,10 +1175,10 @@ private struct SemesterEditorView: View {
         onDelete: (() -> Void)? = nil
     ) {
         let draftPersistenceKey = Self.persistenceKey(semester: semester)
-        let initialDraft = DraftPersistence.load(SemesterDraft.self, for: draftPersistenceKey)
-            ?? SemesterDraft(semester: semester)
+        let baseDraft = SemesterDraft(semester: semester)
+        let initialDraft = DraftPersistence.load(SemesterDraft.self, for: draftPersistenceKey) ?? baseDraft
         _draft = State(initialValue: initialDraft)
-        _originalDraft = State(initialValue: SemesterDraft(semester: semester))
+        _originalDraft = State(initialValue: baseDraft)
         self.draftPersistenceKey = draftPersistenceKey
         self.isPresentedModally = isPresentedModally
         self.onSave = onSave
@@ -1236,15 +1227,19 @@ private struct SemesterEditorView: View {
             }
         }
         .navigationTitle(draft.isNewSemester ? text.newSemesterTitle : text.editSemesterTitle)
+        .interactiveDismissDisabled(hasUnsavedChanges)
+        .alert(text.localized("未能保存学期，请检查存储空间和共享组。", "Could not save. Check available space and App Group access."),
+               isPresented: $store.saveFailed) { Button(text.doneButton) {} }
         .alert(text.deleteSemesterAlertTitle, isPresented: $isConfirmingDelete) {
             Button(text.deleteButton, role: .destructive) {
-                DraftPersistence.clear(draftPersistenceKey)
                 onDelete?()
+                guard !store.saveFailed else { return }
+                DraftPersistence.clear(draftPersistenceKey)
                 dismiss()
             }
             Button(text.cancelButton, role: .cancel) {}
         } message: {
-            Text(text.deleteSemesterMessage(draft.displayTitle(defaultTitle: text.newSemesterTitle)))
+            Text(store.semesterRemovalMessage(draft.id, text: text))
         }
         .alert(text.discardChangesAlertTitle, isPresented: $isConfirmingDiscard) {
             Button(text.discardChangesButton, role: .destructive) {
@@ -1266,9 +1261,10 @@ private struct SemesterEditorView: View {
 
             ToolbarItem(placement: .confirmationAction) {
                 Button(text.saveButton) {
+                    onSave(draft.makeSemester(defaultTitle: text.newSemesterTitle))
+                    guard !store.saveFailed else { return }
                     originalDraft = draft
                     DraftPersistence.clear(draftPersistenceKey)
-                    onSave(draft.makeSemester(defaultTitle: text.newSemesterTitle))
                     dismiss()
                 }
                 .disabled(!draft.canSave)
@@ -1320,7 +1316,7 @@ private struct SemesterDraft: Codable, Equatable {
     }
 
     var canSave: Bool {
-        startsOn < endsOn
+        Calendar.current.compare(startsOn, to: endsOn, toGranularity: .day) != .orderedDescending
     }
 
     func displayTitle(defaultTitle: String) -> String {
@@ -1372,10 +1368,10 @@ private extension Date {
             .compactMap { $0 }
             .min()
 
-        if let lowerBound, self < lowerBound {
+        if let lowerBound, Calendar.current.compare(self, to: lowerBound, toGranularity: .day) == .orderedAscending {
             return false
         }
-        if let upperBound, self >= upperBound {
+        if let upperBound, Calendar.current.compare(self, to: upperBound, toGranularity: .day) == .orderedDescending {
             return false
         }
         return true
@@ -1390,7 +1386,7 @@ private extension Date {
             .min()
 
         let candidate = lowerBound.map { max(self, $0) } ?? self
-        if let upperBound, candidate >= upperBound {
+        if let upperBound, Calendar.current.compare(candidate, to: upperBound, toGranularity: .day) == .orderedDescending {
             return nil
         }
         return candidate
@@ -1403,27 +1399,13 @@ private extension Date {
               let classStart = withTime(hour: occurrence.startHour, minute: occurrence.startMinute)
         else { return false }
 
-        let classEnd = classStart.addingTimeInterval(TimeInterval(occurrence.durationMinutes * 60))
-        if let semester {
-            guard classEnd > semester.startsOn && classStart < semester.endsOn else { return false }
-        }
+        if let course, !classStart.isInsideScheduleWindow(for: course, semester: semester) { return false }
 
         if occurrence.weekPattern != .everyWeek {
             guard let semester,
                   let weekNumber = CourseSchedule.weekNumber(for: self, semester: semester, calendar: calendar),
                   CourseSchedule.occursInWeek(weekNumber, occurrence: occurrence)
             else { return false }
-        }
-
-        if let course {
-            let courseStartsOn = course.startsOn ?? semester?.startsOn
-            let courseEndsOn = course.endsOn ?? semester?.endsOn
-            if let courseStartsOn, classEnd <= courseStartsOn {
-                return false
-            }
-            if let courseEndsOn, classStart >= courseEndsOn {
-                return false
-            }
         }
 
         return true
@@ -1445,7 +1427,7 @@ private extension Date {
             ?? start.addingTimeInterval(365 * 24 * 60 * 60)
 
         var cursor = start
-        while cursor < searchLimit {
+        while cursor <= searchLimit {
             if cursor.isClassDate(for: occurrence, course: course, semester: semester) {
                 return cursor
             }

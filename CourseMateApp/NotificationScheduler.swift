@@ -9,6 +9,8 @@ final class NotificationScheduler: ObservableObject {
     @Published private(set) var lastScheduleDate: Date?
     @Published private(set) var lastErrorMessage: String?
 
+    private var pending: (CourseCatalog, NotificationSchedulingSettings)?
+    private var scheduling = false
     private let center = UNUserNotificationCenter.current()
     private let reminderIdentifierPrefix = "coursemate-reminder."
     private let scheduleHorizonDays = 60
@@ -26,21 +28,32 @@ final class NotificationScheduler: ObservableObject {
         await refreshPendingCount()
     }
 
-    func requestAuthorization(catalog: CourseCatalog, settings appSettings: AppSettings) async {
+    func requestAuthorization(store: CourseStore, settings appSettings: AppSettings) async {
         do {
             _ = try await center.requestAuthorization(options: [.alert, .badge, .sound])
             await refreshStatus()
-            await reschedule(catalog: catalog, settings: appSettings)
+            await reschedule(catalog: store.catalog, settings: appSettings)
         } catch {
             lastErrorMessage = error.localizedDescription
         }
     }
 
     func reschedule(catalog: CourseCatalog, settings appSettings: AppSettings) async {
-        await refreshStatus()
-        await removeScheduledCourseMateReminders()
+        pending = (catalog, NotificationSchedulingSettings(appSettings: appSettings))
+        guard !scheduling else { return }
+        scheduling = true
+        defer { scheduling = false }
+        while let (latest, settings) = pending {
+            pending = nil
+            await apply(latest, settings: settings)
+        }
+    }
 
-        let settings = NotificationSchedulingSettings(appSettings: appSettings)
+    private func apply(_ catalog: CourseCatalog, settings: NotificationSchedulingSettings) async {
+        await refreshStatus()
+        guard pending == nil else { return }
+        await removeScheduledCourseMateReminders()
+        lastErrorMessage = nil
         guard settings.notificationsEnabled, settings.reminderScope != .none, canScheduleNotifications else {
             pendingReminderCount = 0
             return
@@ -48,6 +61,7 @@ final class NotificationScheduler: ObservableObject {
 
         let requests = reminderRequests(catalog: catalog, settings: settings)
         for request in requests.prefix(maximumPendingReminders) {
+            guard pending == nil else { return }
             do {
                 try await center.add(request)
             } catch {
@@ -95,21 +109,9 @@ final class NotificationScheduler: ObservableObject {
         let end = calendar.date(byAdding: .day, value: scheduleHorizonDays, to: now) ?? now.addingTimeInterval(TimeInterval(scheduleHorizonDays * 24 * 60 * 60))
         let interval = DateInterval(start: now, end: end)
 
-        return catalogsForScheduling(catalog, onlyCurrentSemester: settings.onlyCurrentSemester)
-            .flatMap { catalogForSemester in
-                CourseSchedule.instances(
-                    in: interval,
-                    catalog: catalogForSemester,
-                    calendar: calendar,
-                    eventVisibilitySurface: .timetable
-                )
-            }
-            .filter { instance in
-                if case .event = instance.source {
-                    return false
-                }
-                return true
-            }
+        return CourseSchedule.classInstances(
+            in: interval, catalog: catalog, calendar: calendar, onlyCurrentSemester: settings.onlyCurrentSemester
+        )
             .compactMap { instance in
                 let fireDate = instance.startDate.addingTimeInterval(TimeInterval(-settings.courseReminderMinutes * 60))
                 guard fireDate > now, !settings.isInQuietHours(fireDate, calendar: calendar) else { return nil }
@@ -167,23 +169,6 @@ final class NotificationScheduler: ObservableObject {
                     calendar: calendar
                 )
             }
-    }
-
-    private func catalogsForScheduling(
-        _ catalog: CourseCatalog,
-        onlyCurrentSemester: Bool
-    ) -> [CourseCatalog] {
-        guard !onlyCurrentSemester else { return [catalog] }
-
-        return catalog.semesters.map { semester in
-            var copy = catalog
-            copy.semesters = catalog.semesters.map { current in
-                var updated = current
-                updated.isActive = current.id == semester.id
-                return updated
-            }
-            return copy
-        }
     }
 
     private func notificationRequest(

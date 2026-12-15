@@ -45,7 +45,7 @@ struct CourseImportPreviewView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(text.localized("确认导入", "Import")) {
                         store.importCourses(preview.courses)
-                        didImport = true
+                        didImport = !store.saveFailed
                     }
                     .disabled(!preview.canImport || didImport)
                 }
@@ -76,6 +76,8 @@ struct CourseImportPreviewView: View {
         } footer: {
             if preview.canImport {
                 Text(text.localized("确认后会把这些课程导入当前选中的学期。", "Import will add these courses to the selected semester."))
+            } else if preview.errors.isEmpty {
+                Text(text.localized("所有课程均已存在，无需再次导入。", "All courses are already present."))
             } else {
                 Text(text.localized("请修正错误后重新选择 CSV 文件。", "Fix the errors and choose the CSV file again."))
             }

@@ -5,6 +5,12 @@ struct ScheduleWeekView: View {
     @EnvironmentObject private var store: CourseStore
     @EnvironmentObject private var appSettings: AppSettings
     @State private var weekOffset = 0
+    @State private var replacement: ReplacementClass?
+    @State private var choices: TimetableWeek.Block?
+    @State private var week = TimetableWeek(days: [], instances: [], hours: 8...22, calendar: .current)
+    @State private var projected = false
+    @State private var today = Date()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isShowingWeekPicker = false
     @State private var weekPickerDate = Date()
     @State private var committedHorizontalStretch: CGFloat = 1
@@ -35,7 +41,7 @@ struct ScheduleWeekView: View {
     }
 
     private var defaultVisibleDayCount: Int {
-        appSettings.scheduleDayViewport.rawValue
+        min(displayedWeekdays.count, appSettings.scheduleDayViewport.rawValue)
     }
 
     private var defaultStartHour: Int {
@@ -58,9 +64,6 @@ struct ScheduleWeekView: View {
     private let minimumDayWidth: CGFloat = 48
     private let horizontalStretchRange: ClosedRange<CGFloat> = 1...2.8
     private let contentTopAnchorID = "schedule-content-top"
-    private let defaultStartHourAnchorID = "schedule-default-start-hour"
-    private let currentTimeAnchorID = "schedule-current-time"
-    private let todayAnchorID = "schedule-today"
 
     private var hourMarks: [Int] {
         Array(visibleStartHour...visibleEndHour)
@@ -81,7 +84,7 @@ struct ScheduleWeekView: View {
     }
 
     private var weekAnchorDate: Date {
-        calendar.date(byAdding: .weekOfYear, value: weekOffset, to: Date()) ?? Date()
+        calendar.date(byAdding: .weekOfYear, value: weekOffset, to: today) ?? today
     }
 
     private var weekDays: [Date] {
@@ -91,32 +94,35 @@ struct ScheduleWeekView: View {
         return allDays.filter { displayedRawValues.contains(calendar.component(.weekday, from: $0)) }
     }
 
-    private var instances: [ScheduledCourseInstance] {
-        CourseSchedule.instances(
+    private struct WeekInput: Equatable {
+        let days: [Date]
+        let catalog: CourseCatalog
+        let hours: ClosedRange<Int>
+        let showsEvents: Bool
+        let hidesCompleted: Bool
+        let examWeeks: [ExamWeekRange]
+        let calendar: Calendar
+    }
+
+    private var weekInput: WeekInput {
+        WeekInput(days: weekDays, catalog: store.catalog, hours: defaultStartHour...defaultEndHour,
+                  showsEvents: appSettings.globallyShowsEventsInTimetable,
+                  hidesCompleted: appSettings.hidesCompletedEvents, examWeeks: appSettings.examWeeks, calendar: calendar)
+    }
+
+    private func project(_ input: WeekInput) -> TimetableWeek {
+        let instances = CourseSchedule.instances(
             inWeekContaining: weekAnchorDate,
-            catalog: store.catalog,
-            calendar: calendar,
-            includeCompletedEvents: !appSettings.hidesCompletedEvents
-        )
-            .filter { instance in
-                if case .event = instance.source {
-                    return appSettings.globallyShowsEventsInTimetable
-                }
-                return shouldShowCourseInstanceDuringExamWeek(instance)
-            }
+            catalog: input.catalog, calendar: input.calendar, includeCompletedEvents: !input.hidesCompleted
+        ).filter { item in
+            if case .event = item.source { return input.showsEvents }
+            return shouldShowCourseInstanceDuringExamWeek(item)
+        }
+        return TimetableWeek(days: input.days, instances: instances, hours: input.hours, calendar: input.calendar)
     }
 
-    private var visibleStartHour: Int {
-        let earliestMinute = instances.map(startMinuteInDisplayDay(for:)).min() ?? (defaultStartHour * 60)
-        return max(0, min(defaultStartHour, earliestMinute / 60))
-    }
-
-    private var visibleEndHour: Int {
-        let latestMinute = instances.map(endMinuteInDisplayDay(for:)).max() ?? (defaultEndHour * 60)
-        let clampedLatestMinute = min(max(latestMinute, 0), 24 * 60)
-        let latestHour = Int(ceil(Double(clampedLatestMinute) / 60.0))
-        return min(24, max(defaultEndHour, latestHour))
-    }
+    private var visibleStartHour: Int { week.firstHour }
+    private var visibleEndHour: Int { week.lastHour }
 
     private var scrollSettingsKey: String {
         [
@@ -133,42 +139,45 @@ struct ScheduleWeekView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 weekSwitcherBar
-
-                GeometryReader { proxy in
-                    let baseDayWidth = max(
-                        minimumDayWidth,
-                        (proxy.size.width - timeColumnWidth) / CGFloat(defaultVisibleDayCount)
-                    )
-                    let dayWidth = baseDayWidth * horizontalStretch
-                    let scheduleWidth = timeColumnWidth + dayWidth * CGFloat(displayedWeekdays.count)
-
-                    ScrollViewReader { scrollProxy in
-                        ScrollView([.horizontal, .vertical]) {
-                            ZStack(alignment: .topLeading) {
-                                scrollAnchors(scheduleWidth: scheduleWidth, dayWidth: dayWidth)
-                                grid(dayWidth: dayWidth, scheduleWidth: scheduleWidth)
-                                courseBlocks(dayWidth: dayWidth)
-                            }
-                            .frame(width: scheduleWidth, height: scheduleHeight)
-                            .simultaneousGesture(horizontalStretchGesture)
-                        }
-                        .background(Color(.systemGroupedBackground))
-                        .onAppear {
-                            resetInitialScrollPosition(scrollProxy)
-                        }
-                        .onChange(of: weekOffset) { _, _ in
-                            resetInitialScrollPosition(scrollProxy)
-                        }
-                        .onChange(of: scrollSettingsKey) { _, _ in
-                            resetInitialScrollPosition(scrollProxy)
-                        }
+                if week.isEmpty, let semester = store.catalog.activeSemester, !store.catalog.visibleCoursesForActiveSemester.isEmpty,
+                   let first = weekDays.first, let last = weekDays.last,
+                   first > semester.endsOn || last < calendar.startOfDay(for: semester.startsOn) {
+                    Button {
+                        let start = calendar.startOfDay(for: semester.startsOn)
+                        let next = CourseSchedule.nextCourse(after: start, catalog: store.catalog, calendar: calendar, includeEvents: false)
+                        selectWeek(containing: next?.startDate ?? start)
+                    } label: {
+                        Label(text.localized("查看学期课程", "Go to semester") + " · " + text.dateRange(semester.startsOn, semester.endsOn), systemImage: "calendar")
+                            .font(.footnote).frame(minHeight: 44)
                     }
+                }
+
+                if projected {
+                    timetableGrid
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
-            .onDisappear {
-                resetHorizontalStretch()
+            .onChange(of: weekInput, initial: true) { _, input in
+                week = project(input)
+                projected = true
+            }
+            .onChange(of: scenePhase) { _, phase in if phase == .active { today = Date() } }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = Date() }
+            .confirmationDialog(text.localized("选择要编辑的日程", "Select an item"), isPresented: Binding(
+                get: { choices != nil }, set: { if !$0 { choices = nil } }
+            ), titleVisibility: .visible, presenting: choices) { block in
+                ForEach(block.items) { item in
+                    Button(choiceTitle(item)) { select(item) }
+                }
+                Button(text.cancelButton, role: .cancel) {}
+            }
+            .sheet(item: $replacement) { item in
+                ReplacementClassEditorView(
+                    replacementClass: item,
+                    semester: store.catalog.semesters.first { $0.id == item.semesterID },
+                    courses: store.catalog.courses.filter { $0.semesterID == item.semesterID }
+                ) { store.upsertReplacementClass($0) } onDelete: { store.deleteReplacementClass(item) }
             }
             .sheet(isPresented: $isShowingWeekPicker) {
                 WeekPickerSheet(
@@ -188,6 +197,38 @@ struct ScheduleWeekView: View {
         }
     }
 
+    private var timetableGrid: some View {
+        GeometryReader { proxy in
+            let baseDayWidth = max(
+                minimumDayWidth,
+                (proxy.size.width - timeColumnWidth) / CGFloat(defaultVisibleDayCount)
+            )
+            let dayWidth = baseDayWidth * horizontalStretch
+            let scheduleWidth = timeColumnWidth + dayWidth * CGFloat(displayedWeekdays.count)
+
+            ScrollViewReader { scrollProxy in
+                ScrollView([.horizontal, .vertical]) {
+                    ZStack(alignment: .topLeading) {
+                        grid(dayWidth: dayWidth, scheduleWidth: scheduleWidth)
+                        courseBlocks(dayWidth: dayWidth)
+                    }
+                    .frame(width: scheduleWidth, height: scheduleHeight)
+                    .id(contentTopAnchorID)
+                    .overlay { pinnedAxes(dayWidth: dayWidth, scheduleWidth: scheduleWidth) }
+                    .simultaneousGesture(horizontalStretchGesture)
+                }
+                .coordinateSpace(name: "timetable")
+                .background(Color(.systemGroupedBackground))
+                .modifier(WeekScrollTarget(
+                    key: "\(weekOffset)|\(visibleStartHour)|\(scrollSettingsKey)",
+                    point: initialScrollPoint(dayWidth: dayWidth),
+                    viewport: proxy.size, contentSize: CGSize(width: scheduleWidth, height: scheduleHeight),
+                    proxy: scrollProxy, gridID: contentTopAnchorID
+                ))
+            }
+        }
+    }
+
     private var weekSwitcherBar: some View {
         HStack(spacing: 10) {
             Button {
@@ -195,7 +236,8 @@ struct ScheduleWeekView: View {
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.headline.weight(.semibold))
-                    .frame(width: 34, height: 34)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
@@ -220,7 +262,8 @@ struct ScheduleWeekView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
                 .minimumScaleFactor(0.82)
             }
             .buttonStyle(.plain)
@@ -232,7 +275,7 @@ struct ScheduleWeekView: View {
                 } label: {
                     Text(text.todayButton)
                         .font(.callout.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 34)
+                        .frame(minWidth: 44, minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.tint)
@@ -244,7 +287,8 @@ struct ScheduleWeekView: View {
             } label: {
                 Image(systemName: "chevron.right")
                     .font(.headline.weight(.semibold))
-                    .frame(width: 34, height: 34)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
@@ -260,7 +304,7 @@ struct ScheduleWeekView: View {
                 .frame(height: 0.5)
         }
         .contentShape(Rectangle())
-        .gesture(weekSwipeGesture)
+        .highPriorityGesture(weekSwipeGesture)
     }
 
     private var navigationTitle: String {
@@ -284,11 +328,6 @@ struct ScheduleWeekView: View {
         activeHorizontalStretch = 1
     }
 
-    private func resetHorizontalStretch() {
-        committedHorizontalStretch = 1
-        activeHorizontalStretch = 1
-    }
-
     private var horizontalStretchGesture: some Gesture {
         MagnificationGesture(minimumScaleDelta: 0.01)
             .onChanged { scale in
@@ -304,12 +343,37 @@ struct ScheduleWeekView: View {
         return text.weekRange(firstDay, lastDay)
     }
 
-    private func weekRangeText(containing date: Date) -> String {
-        let interval = CourseSchedule.weekInterval(containing: date, calendar: calendar)
-        guard let lastDay = calendar.date(byAdding: .day, value: 6, to: interval.start) else {
-            return text.shortDate(interval.start)
+    private func pinnedAxes(dayWidth: CGFloat, scheduleWidth: CGFloat) -> some View {
+        GeometryReader { proxy in
+            let origin = proxy.frame(in: .named("timetable")).origin
+            let x = max(0, -origin.x)
+            let y = max(0, -origin.y)
+            ZStack(alignment: .topLeading) {
+                Color(.systemBackground).frame(width: timeColumnWidth, height: scheduleHeight)
+                ForEach(hourMarks, id: \.self) { hour in
+                    Text(String(format: "%02d:00", hour % 24))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .frame(width: timeColumnWidth - 6, alignment: .trailing)
+                        .offset(y: headerHeight + CGFloat(hour - visibleStartHour) * hourHeight + (hour == visibleEndHour ? -16 : 2))
+                }
+            }
+            .overlay(alignment: .trailing) { Rectangle().fill(Color(.separator).opacity(0.45)).frame(width: 0.5) }
+            .offset(x: x)
+
+            HStack(spacing: 0) {
+                Color.clear.frame(width: timeColumnWidth)
+                ForEach(weekDays, id: \.self) { day in
+                    dayHeader(day).frame(width: dayWidth, height: headerHeight)
+                }
+            }
+            .frame(width: scheduleWidth, height: headerHeight)
+            .background(Color(.systemBackground))
+            .overlay(alignment: .bottom) { Divider() }
+            .offset(y: y)
+            Color(.systemBackground)
+                .frame(width: timeColumnWidth, height: headerHeight)
+                .offset(x: x, y: y)
         }
-        return text.weekRange(interval.start, lastDay)
     }
 
     private func grid(dayWidth: CGFloat, scheduleWidth: CGFloat) -> some View {
@@ -321,21 +385,8 @@ struct ScheduleWeekView: View {
                     .offset(x: timeColumnWidth + CGFloat(index) * dayWidth)
             }
 
-            ForEach(Array(weekDays.enumerated()), id: \.offset) { index, day in
-                dayHeader(day)
-                    .frame(width: dayWidth, height: headerHeight)
-                    .offset(x: timeColumnWidth + CGFloat(index) * dayWidth)
-            }
-
             ForEach(hourMarks, id: \.self) { hour in
                 let index = hour - visibleStartHour
-
-                Text(String(format: "%02d:00", hour % 24))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: timeColumnWidth - 8, alignment: .trailing)
-                    .offset(x: 0, y: headerHeight + CGFloat(index) * hourHeight - 8)
-
                 Rectangle()
                     .fill(Color(.separator).opacity(0.45))
                     .frame(width: scheduleWidth, height: 0.5)
@@ -351,45 +402,11 @@ struct ScheduleWeekView: View {
         }
     }
 
-    private func scrollAnchors(scheduleWidth: CGFloat, dayWidth: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
-            Color.clear
-                .frame(width: 1, height: 1)
-                .id(contentTopAnchorID)
-
-            Color.clear
-                .frame(width: 1, height: 1)
-                .offset(y: headerHeight + CGFloat(defaultStartHour - visibleStartHour) * hourHeight)
-                .id(defaultStartHourAnchorID)
-
-            Color.clear
-                .frame(width: 1, height: 1)
-                .offset(x: todayAnchorX(dayWidth: dayWidth), y: headerHeight)
-                .id(todayAnchorID)
-
-            Color.clear
-                .frame(width: 1, height: 1)
-                .offset(
-                    x: todayAnchorX(dayWidth: dayWidth),
-                    y: headerHeight + currentTimeOffsetY
-                )
-                .id(currentTimeAnchorID)
-        }
-    }
-
-    private func resetInitialScrollPosition(_ proxy: ScrollViewProxy) {
-        DispatchQueue.main.async {
-            let anchorID: String
-            switch appSettings.initialScrollTarget {
-            case .defaultStart:
-                anchorID = visibleStartHour < defaultStartHour ? defaultStartHourAnchorID : contentTopAnchorID
-            case .currentTime:
-                anchorID = weekOffset == 0 ? currentTimeAnchorID : defaultStartHourAnchorID
-            case .today:
-                anchorID = weekOffset == 0 ? todayAnchorID : defaultStartHourAnchorID
-            }
-            proxy.scrollTo(anchorID, anchor: .top)
-        }
+    private func initialScrollPoint(dayWidth: CGFloat) -> CGPoint {
+        let target = weekOffset == 0 ? appSettings.initialScrollTarget : .defaultStart
+        let x = target == .defaultStart ? 0 : todayAnchorX(dayWidth: dayWidth) - timeColumnWidth
+        let y = target == .currentTime ? currentTimeOffsetY : CGFloat(defaultStartHour - visibleStartHour) * hourHeight
+        return CGPoint(x: max(0, x), y: max(0, y))
     }
 
     private func todayAnchorX(dayWidth: CGFloat) -> CGFloat {
@@ -398,13 +415,14 @@ struct ScheduleWeekView: View {
     }
 
     private var currentTimeOffsetY: CGFloat {
-        let minutes = dayRelativeMinutes(for: Date(), on: Date())
+        let now = Date()
+        let minutes = calendar.component(.hour, from: now) * 60 + calendar.component(.minute, from: now)
         let clampedMinutes = min(max(minutes, visibleStartHour * 60), visibleEndHour * 60)
         return CGFloat(clampedMinutes - visibleStartHour * 60) / 60 * hourHeight
     }
 
     private var weekSwipeGesture: some Gesture {
-        DragGesture(minimumDistance: 28, coordinateSpace: .local)
+        DragGesture(minimumDistance: 12, coordinateSpace: .local)
             .onEnded { value in
                 let horizontal = value.translation.width
                 let vertical = value.translation.height
@@ -442,92 +460,52 @@ struct ScheduleWeekView: View {
     }
 
     private func courseBlocks(dayWidth: CGFloat) -> some View {
-        ForEach(blockLayouts(dayWidth: dayWidth)) { layout in
-            let instance = layout.instance
-
+        ForEach(week.blocks(dayWidth: dayWidth, hourHeight: hourHeight)) { block in
+            let item = block.items[0]
+            let grouped = block.items.count > 1
             Button {
-                select(instance)
+                if grouped { choices = block } else { select(item) }
             } label: {
-                CourseBlock(instance: instance, blockHeight: layout.height)
+                Group {
+                    if grouped {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("\(block.items.count)", systemImage: "square.stack.3d.up")
+                                .font(.caption.bold())
+                            Text(block.items.map(\.course.name).joined(separator: " · "))
+                                .font(.caption2).lineLimit(block.frame.height < 55 ? 1 : 3)
+                        }
+                        .padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .foregroundStyle(Color.accentColor)
+                        .background(Color.accentColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        CourseBlock(instance: item, blockHeight: block.frame.height)
+                    }
+                }
+                .frame(width: block.frame.width, height: block.frame.height)
+                .clipped()
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .contentShape(Rectangle())
-            .accessibilityLabel(blockAccessibilityLabel(for: instance))
+            .accessibilityLabel(grouped ? block.items.map(choiceTitle).joined(separator: ", ") : blockAccessibilityLabel(for: item))
+            .accessibilityIdentifier(grouped ? "schedule.group.\(block.column)" : "schedule.item.\(item.id)")
             .contextMenu {
-                scheduleBlockContextMenu(for: instance)
-            }
-            .frame(width: layout.width, height: layout.height)
-            .offset(x: layout.x, y: layout.y)
-        }
-    }
-
-    private func blockLayouts(dayWidth: CGFloat) -> [ScheduleBlockLayout] {
-        var layouts: [ScheduleBlockLayout] = []
-
-        for column in weekDays.indices {
-            let columnInstances = instances
-                .filter { instance in
-                    columnIndex(for: instance.startDate) == column && isInsideDisplayedHours(instance)
-                }
-                .sorted {
-                    if $0.startDate == $1.startDate {
-                        return $0.endDate < $1.endDate
+                if grouped {
+                    ForEach(block.items) { entry in
+                        Menu(choiceTitle(entry)) { scheduleBlockContextMenu(for: entry) }
                     }
-                    return $0.startDate < $1.startDate
-                }
-
-            var group: [ScheduledCourseInstance] = []
-            var groupEnd = Date.distantPast
-
-            for instance in columnInstances {
-                if group.isEmpty || instance.startDate < groupEnd {
-                    group.append(instance)
-                    groupEnd = max(groupEnd, instance.endDate)
                 } else {
-                    layouts.append(contentsOf: layoutsForOverlapGroup(group, column: column, dayWidth: dayWidth))
-                    group = [instance]
-                    groupEnd = instance.endDate
+                    scheduleBlockContextMenu(for: item)
                 }
             }
-
-            if !group.isEmpty {
-                layouts.append(contentsOf: layoutsForOverlapGroup(group, column: column, dayWidth: dayWidth))
-            }
+            .offset(x: timeColumnWidth + block.frame.minX, y: headerHeight + block.frame.minY)
         }
-
-        return layouts
     }
 
-    private func layoutsForOverlapGroup(_ group: [ScheduledCourseInstance], column: Int, dayWidth: CGFloat) -> [ScheduleBlockLayout] {
-        let horizontalSpacing: CGFloat = group.count > 1 ? 3 : 0
-        var laneEndDates: [Date] = []
-        var assignments: [(instance: ScheduledCourseInstance, lane: Int)] = []
-
-        for instance in group.sorted(by: { $0.startDate < $1.startDate }) {
-            if let lane = laneEndDates.firstIndex(where: { $0 <= instance.startDate }) {
-                laneEndDates[lane] = instance.endDate
-                assignments.append((instance, lane))
-            } else {
-                laneEndDates.append(instance.endDate)
-                assignments.append((instance, laneEndDates.count - 1))
-            }
-        }
-
-        let laneCount = max(1, laneEndDates.count)
-        let availableWidth = dayWidth - 8 - horizontalSpacing * CGFloat(laneCount - 1)
-        let laneWidth = max(26, availableWidth / CGFloat(laneCount))
-        let baseX = timeColumnWidth + CGFloat(column) * dayWidth + 4
-
-        return assignments.map { assignment in
-            let height = blockHeight(for: assignment.instance)
-            return ScheduleBlockLayout(
-                instance: assignment.instance,
-                x: baseX + CGFloat(assignment.lane) * (laneWidth + horizontalSpacing),
-                y: headerHeight + yOffset(for: assignment.instance, blockHeight: height),
-                width: laneWidth,
-                height: height
-            )
-        }
+    private func choiceTitle(_ item: ScheduledCourseInstance) -> String {
+        let time = item.startDate.formatted(date: .omitted, time: .shortened)
+        let location = item.course.location.isEmpty ? "" : " · " + item.course.location
+        return time + " " + item.course.name + location
     }
 
     private func dayHeader(_ date: Date) -> some View {
@@ -544,11 +522,9 @@ struct ScheduleWeekView: View {
                 .foregroundStyle(isToday ? .white : .primary)
                 .frame(width: 28, height: 28)
                 .background(isToday ? Color.accentColor : Color.clear, in: Circle())
-            if !indicators.isEmpty {
-                dayHeaderIndicatorDots(indicators)
-            }
+            dayHeaderIndicatorDots(indicators).frame(height: 13)
         }
-        .padding(.top, 4)
+        .padding(.vertical, 2)
         .background(Color(.systemBackground))
         .accessibilityHint(indicators.map(\.title).joined(separator: ", "))
     }
@@ -647,54 +623,23 @@ struct ScheduleWeekView: View {
     }
 
     private func columnIndex(for date: Date) -> Int? {
-        let weekdayValue = calendar.component(.weekday, from: date)
-        return displayedWeekdays.firstIndex { $0.rawValue == weekdayValue }
-    }
-
-    private func yOffset(for instance: ScheduledCourseInstance, blockHeight: CGFloat) -> CGFloat {
-        let startMinutes = max(startMinuteInDisplayDay(for: instance), visibleStartHour * 60)
-        let rawOffset = CGFloat(startMinutes - visibleStartHour * 60) / 60 * hourHeight + 2
-        let maxOffset = hourHeight * CGFloat(visibleEndHour - visibleStartHour) - blockHeight
-        return min(max(rawOffset, 2), max(2, maxOffset))
-    }
-
-    private func blockHeight(for instance: ScheduledCourseInstance) -> CGFloat {
-        let visibleStart = max(startMinuteInDisplayDay(for: instance), visibleStartHour * 60)
-        let visibleEnd = min(endMinuteInDisplayDay(for: instance), visibleEndHour * 60)
-        return max(44, CGFloat(visibleEnd - visibleStart) / 60 * hourHeight - 4)
-    }
-
-    private func isInsideDisplayedHours(_ instance: ScheduledCourseInstance) -> Bool {
-        let visibleStart = visibleStartHour * 60
-        let visibleEnd = visibleEndHour * 60
-        return endMinuteInDisplayDay(for: instance) > visibleStart
-            && startMinuteInDisplayDay(for: instance) < visibleEnd
-    }
-
-    private func startMinuteInDisplayDay(for instance: ScheduledCourseInstance) -> Int {
-        dayRelativeMinutes(for: instance.startDate, on: instance.startDate)
-    }
-
-    private func endMinuteInDisplayDay(for instance: ScheduledCourseInstance) -> Int {
-        max(startMinuteInDisplayDay(for: instance) + 1, dayRelativeMinutes(for: instance.endDate, on: instance.startDate))
-    }
-
-    private func dayRelativeMinutes(for date: Date, on displayDay: Date) -> Int {
-        let dayStart = calendar.startOfDay(for: displayDay)
-        return Int(date.timeIntervalSince(dayStart) / 60)
+        weekDays.firstIndex { calendar.isDate(date, inSameDayAs: $0) }
     }
 
     private func select(_ instance: ScheduledCourseInstance) {
-        if case .event(let event, _) = instance.source {
-            onEventSelected(event.id)
-        } else {
-            onCourseSelected(instance.course.id)
+        switch instance.source {
+        case .event(let event, _): onEventSelected(event.id)
+        case .replacement(let item): replacement = item
+        case .recurring: onCourseSelected(instance.course.id)
         }
     }
 
     private func blockAccessibilityLabel(for instance: ScheduledCourseInstance) -> String {
         if case .event(let event, _) = instance.source {
             return text.editEventAccessibility(event.title)
+        }
+        if case .replacement = instance.source {
+            return text.editReplacementClassTitle + " " + instance.course.name
         }
         return text.editCourseAccessibility(instance.course.name)
     }
@@ -718,9 +663,15 @@ struct ScheduleWeekView: View {
             }
 
             Button(role: .destructive) {
-                store.deleteEvent(event)
+                store.pendingDeletion = .event(event)
             } label: {
                 Label(text.deleteEventLabel, systemImage: "trash")
+            }
+        } else if case .replacement(let item) = instance.source {
+            Button(role: .destructive) {
+                store.pendingDeletion = .replacement(item)
+            } label: {
+                Label(text.deleteReplacementClassLabel, systemImage: "trash")
             }
         } else {
             Button {
@@ -729,6 +680,49 @@ struct ScheduleWeekView: View {
                 Label(text.hideCourseFromScheduleAction, systemImage: "eye.slash")
             }
         }
+    }
+}
+
+private struct WeekScrollTarget: ViewModifier {
+    let key: String
+    let point: CGPoint
+    let viewport: CGSize
+    let contentSize: CGSize
+    let proxy: ScrollViewProxy
+    let gridID: String
+    @State private var previousKey: String?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content.modifier(WeekScrollPosition(key: key, point: point))
+        } else {
+            content.onChange(of: key, initial: true) { _, value in
+                guard previousKey != value else { return }
+                previousKey = value
+                let anchor = UnitPoint(
+                    x: min(1, point.x / max(1, contentSize.width - viewport.width)),
+                    y: min(1, point.y / max(1, contentSize.height - viewport.height))
+                )
+                DispatchQueue.main.async { proxy.scrollTo(gridID, anchor: anchor) }
+            }
+        }
+    }
+}
+
+@available(iOS 18, *)
+private struct WeekScrollPosition: ViewModifier {
+    let key: String
+    let point: CGPoint
+    @State private var position = ScrollPosition()
+    @State private var previousKey: String?
+
+    func body(content: Content) -> some View {
+        content.scrollPosition($position)
+            .onChange(of: key, initial: true) { _, value in
+                guard previousKey != value else { return }
+                previousKey = value
+                position.scrollTo(point: point)
+            }
     }
 }
 
@@ -746,18 +740,6 @@ private struct TimetableCalendarIndicator: Identifiable {
 
     var id: String {
         kind.rawValue
-    }
-}
-
-private struct ScheduleBlockLayout: Identifiable {
-    let instance: ScheduledCourseInstance
-    let x: CGFloat
-    let y: CGFloat
-    let width: CGFloat
-    let height: CGFloat
-
-    var id: String {
-        instance.id
     }
 }
 
@@ -945,7 +927,7 @@ extension Color {
             "#0072B2", "#D55E00", "#009E73", "#CC79A7",
             "#E69F00", "#56B4E9", "#F0E442", "#000000"
         ]
-        let index = abs(id.uuidString.hashValue) % palette.count
+        let index = Int(id.uuidString.utf8.reduce(UInt8(0)) { ($0 &* 31) &+ $1 }) % palette.count
         return Color(hex: palette[index])
     }
 

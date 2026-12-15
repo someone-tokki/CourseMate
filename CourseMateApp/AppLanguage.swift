@@ -449,6 +449,57 @@ final class AppSettings: ObservableObject {
     private static let globallyShowsEventsInWidgetKey = "settings.events.globalWidget"
     private static let globallyShowsEventsOnWatchKey = "settings.events.globalWatch"
 
+    // Calendar identifiers, OS permissions and drafts are device-local.
+    private static let portableKeys: Set<String> = [
+        widgetDisplayTargetKey, widgetShowsLocationKey, widgetShowsInstructorKey, watchSyncScopeKey,
+        languageKey, scheduleDayViewportKey, showsWeekendsKey, scheduleStartHourKey, scheduleEndHourKey,
+        initialScrollTargetKey, weekStartKey, notificationsEnabledKey, notificationReminderScopeKey,
+        notificationRefreshIntervalKey, courseReminderMinutesKey, customCourseReminderMinutesKey,
+        eventReminderMinutesKey, quietHoursEnabledKey, quietHoursStartKey, quietHoursEndKey,
+        remindersOnlyCurrentSemesterKey, widgetShowsNextCourseKey, widgetShowsNextEventKey,
+        widgetDurationEventAdvancePercentageKey, widgetPointEventGraceMinutesKey, widgetOnlyShowsTodayKey,
+        holidayDatesKey, makeUpDatesKey, examWeeksKey, appearanceModeKey, courseBlockDensityKey,
+        usesColorBlindFriendlyPaletteKey, courseBlockShowsInstructorKey, courseBlockShowsLocationKey,
+        courseBlockShowsTimeRangeKey, hidesCompletedEventsKey, globallyShowsEventsInTimetableKey,
+        globallyShowsEventsInWidgetKey, globallyShowsEventsOnWatchKey
+    ]
+
+    static func exportPreferences() throws -> Data {
+        let values = UserDefaults.standard.dictionaryRepresentation().filter { portableKeys.contains($0.key) }
+        return try PropertyListSerialization.data(fromPropertyList: values, format: .binary, options: 0)
+    }
+
+    static func validatedPreferences(_ data: Data) throws -> [String: Any] {
+        guard let values = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              portableKeys.isSuperset(of: values.keys) else { throw StorageIssue.unsupported }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        for (key, value) in values {
+            switch key {
+            case holidayDatesKey, makeUpDatesKey:
+                guard let bytes = value as? Data else { throw StorageIssue.malformed }
+                _ = try decoder.decode([CalendarDateMarker].self, from: bytes)
+            case examWeeksKey:
+                guard let bytes = value as? Data else { throw StorageIssue.malformed }
+                _ = try decoder.decode([ExamWeekRange].self, from: bytes)
+            default:
+                guard value is String || (value as? Int).map({ (0...525600).contains($0) }) == true
+                else { throw StorageIssue.malformed }
+            }
+        }
+        let start = values[scheduleStartHourKey] as? Int ?? 8
+        let end = values[scheduleEndHourKey] as? Int ?? 22
+        guard (0..<24).contains(start), (1...24).contains(end), end > start else { throw StorageIssue.malformed }
+        return values
+    }
+
+    static func applyPreferences(_ values: [String: Any], shared: UserDefaults) {
+        for key in portableKeys {
+            UserDefaults.standard.set(values[key], forKey: key)
+            shared.set(values[key], forKey: key)
+        }
+    }
+
     private let defaults = UserDefaults.standard
     private let sharedDefaults = UserDefaults(suiteName: CourseStorage.defaultAppGroupIdentifier)
 
@@ -541,10 +592,6 @@ final class AppSettings: ObservableObject {
         widgetPointEventGraceMinutes = NextItemDisplayPolicy.defaultPointEventGraceMinutes
         widgetOnlyShowsToday = NextItemDisplayPolicy.defaultOnlyShowsToday
         watchSyncScope = .currentSemester
-        holidayDates = []
-        makeUpDates = []
-        examWeeks = []
-        syncCourseEventsToSystemCalendar = false
         appearanceMode = .system
         courseBlockDensity = .comfortable
         usesColorBlindFriendlyPalette = false
@@ -624,7 +671,7 @@ final class AppSettings: ObservableObject {
 struct AppText {
     let language: AppLanguage
 
-    var locale: Locale { .autoupdatingCurrent }
+    var locale: Locale { language.locale }
 
     var scheduleTab: String { localized("课表", "Schedule") }
     var coursesTab: String { localized("课程", "Courses") }

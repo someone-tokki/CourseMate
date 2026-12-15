@@ -1,31 +1,39 @@
 import Foundation
 
+public enum StorageIssue: Error, Equatable {
+    case inaccessible, malformed, unsupported, changed, verificationFailed
+}
+
 public enum CourseStorage {
-    public static let defaultAppGroupIdentifier = "group.com.example.coursemate"
+    public static let defaultAppGroupIdentifier =
+        Bundle.main.object(forInfoDictionaryKey: "CourseMateAppGroup") as? String ?? ""
     public static let catalogTransferDataKey = "courseCatalogData"
-    private static let catalogKey = "course.catalog.v1"
+    public static let catalogKey = "course.catalog.v1"
 
-    public static func loadCatalog(
-        appGroupIdentifier: String = defaultAppGroupIdentifier,
-        fallback: CourseCatalog = SampleCourseData.catalog
-    ) -> CourseCatalog {
-        let defaults = UserDefaults(suiteName: appGroupIdentifier) ?? .standard
-        guard let data = defaults.data(forKey: catalogKey) else { return fallback }
-
-        do {
-            return try JSONDecoder.courseMate.decode(CourseCatalog.self, from: data)
-        } catch {
-            return fallback
-        }
+    public static func sharedDefaults(_ group: String = defaultAppGroupIdentifier) throws -> UserDefaults {
+        guard !group.isEmpty else { throw StorageIssue.inaccessible }
+        #if os(iOS) || os(watchOS)
+        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil
+        else { throw StorageIssue.inaccessible }
+        #endif
+        guard let suite = UserDefaults(suiteName: group) else { throw StorageIssue.inaccessible }
+        return suite
     }
 
-    public static func saveCatalog(
-        _ catalog: CourseCatalog,
-        appGroupIdentifier: String = defaultAppGroupIdentifier
-    ) throws {
-        let defaults = UserDefaults(suiteName: appGroupIdentifier) ?? .standard
-        let data = try encodedCatalogData(catalog)
-        defaults.set(data, forKey: catalogKey)
+    public static func rawCatalogData(appGroupIdentifier group: String = defaultAppGroupIdentifier) throws -> Data? {
+        let defaults = try sharedDefaults(group)
+        guard let object = defaults.object(forKey: catalogKey) else { return nil }
+        guard let data = object as? Data else { throw StorageIssue.malformed }
+        return data
+    }
+
+    public static func readCatalog(appGroupIdentifier: String = defaultAppGroupIdentifier) throws -> CourseCatalog? {
+        try rawCatalogData(appGroupIdentifier: appGroupIdentifier).map(decodeCatalog)
+    }
+
+    // Only for read-only surfaces. Writers must distinguish absence from a failed read.
+    public static func loadCatalog(appGroupIdentifier: String = defaultAppGroupIdentifier) -> CourseCatalog {
+        (try? readCatalog(appGroupIdentifier: appGroupIdentifier)) ?? CourseCatalog()
     }
 
     public static func saveCatalogData(
@@ -33,8 +41,13 @@ public enum CourseStorage {
         appGroupIdentifier: String = defaultAppGroupIdentifier
     ) throws {
         _ = try decodeCatalog(from: data)
-        let defaults = UserDefaults(suiteName: appGroupIdentifier) ?? .standard
+        let defaults = try sharedDefaults(appGroupIdentifier)
+        let original = defaults.object(forKey: catalogKey)
         defaults.set(data, forKey: catalogKey)
+        guard defaults.data(forKey: catalogKey) == data else {
+            defaults.set(original, forKey: catalogKey)
+            throw StorageIssue.verificationFailed
+        }
     }
 
     public static func encodedCatalogData(_ catalog: CourseCatalog) throws -> Data {
@@ -42,7 +55,12 @@ public enum CourseStorage {
     }
 
     public static func decodeCatalog(from data: Data) throws -> CourseCatalog {
-        try JSONDecoder.courseMate.decode(CourseCatalog.self, from: data)
+        struct Header: Decodable { let schemaVersion: Int? }
+        let header = try JSONDecoder().decode(Header.self, from: data)
+        guard (header.schemaVersion ?? 1) == 1 else { throw StorageIssue.unsupported }
+        let catalog = try JSONDecoder.courseMate.decode(CourseCatalog.self, from: data)
+        try catalog.validate()
+        return catalog
     }
 }
 

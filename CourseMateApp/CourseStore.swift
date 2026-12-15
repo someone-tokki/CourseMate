@@ -1,24 +1,135 @@
 import Foundation
 import SharedCourseKit
 import WidgetKit
+import UIKit
 
 @MainActor
 final class CourseStore: ObservableObject {
-    @Published private(set) var catalog: CourseCatalog
-    @Published var selectedSemesterID: Semester.ID?
+    enum State: Equatable { case ready, missing, inaccessible, damaged, snapshotFailed }
 
+    @Published private(set) var state = State.inaccessible
+    @Published private(set) var catalog = CourseCatalog()
+    @Published private(set) var session = UUID()
+    @Published var selectedSemesterID: Semester.ID?
+    @Published var saveFailed = false
+    enum Deletion { case course(Course), event(CourseEvent), replacement(ReplacementClass) }
+    @Published var pendingDeletion: Deletion?
+    @Published private(set) var undoCatalog: CourseCatalog?
+
+    func dismissUndo() { undoCatalog = nil }
+
+    func undoDeletion() {
+        guard let undoCatalog else { return }
+        persist(undoCatalog)
+        if !saveFailed { selectedSemesterID = catalog.activeSemester?.id }
+    }
+
+    func semesterRemovalMessage(_ id: UUID, text: AppText) -> String {
+        let courseCount = catalog.courses.filter { $0.semesterID == id }.count
+        let changes = catalog.replacementClasses.filter { $0.semesterID == id }.count
+        let events = catalog.events.filter { $0.semesterID == id }.count
+        return text.localized("同时删除 \(courseCount) 门课程、\(changes) 条调补课和 \(events) 个事件。",
+                              "Also removes \(courseCount) courses, \(changes) exceptions and \(events) events.")
+    }
+
+    func courseRemovalMessage(_ id: UUID, text: AppText) -> String {
+        let changes = catalog.replacementClasses.filter { $0.courseID == id }.count
+        let events = catalog.events.filter { $0.courseID == id }.count
+        return text.localized("将删除 \(changes) 条调补课。默认保留 \(events) 个关联事件并解除关联。",
+                              "Removes \(changes) exceptions. Keeps \(events) linked events by default and unlinks them.")
+    }
+
+    private(set) var originalBytes: Data?
+    let snapshots: CatalogSnapshots
     private let appGroupIdentifier: String
     private let syncController: CourseCatalogSyncController?
 
     init(
         appGroupIdentifier: String = CourseStorage.defaultAppGroupIdentifier,
-        syncController: CourseCatalogSyncController? = nil
+        syncController: CourseCatalogSyncController? = nil,
+        snapshots: CatalogSnapshots = CatalogSnapshots()
     ) {
         self.appGroupIdentifier = appGroupIdentifier
         self.syncController = syncController
-        let catalog = CourseStorage.loadCatalog(appGroupIdentifier: appGroupIdentifier)
-        self.catalog = catalog
-        self.selectedSemesterID = catalog.activeSemester?.id
+        self.snapshots = snapshots
+        reload()
+    }
+
+    func reload() {
+        originalBytes = nil
+        session = UUID()
+        guard UIApplication.shared.isProtectedDataAvailable else { state = .inaccessible; return }
+        do {
+            let current = try CourseStorage.rawCatalogData(appGroupIdentifier: appGroupIdentifier)
+            originalBytes = current
+            try finishRestore(for: current)
+            guard let bytes = current else { state = .missing; return }
+            catalog = try CourseStorage.decodeCatalog(from: bytes)
+            selectedSemesterID = catalog.activeSemester?.id
+            do {
+                try snapshots.keep(currentBackup(), in: .original)
+            } catch {
+                state = .snapshotFailed
+                return
+            }
+            state = .ready
+        } catch StorageIssue.inaccessible {
+            state = .inaccessible
+        } catch {
+            state = .damaged
+        }
+    }
+
+    func currentBackup() throws -> CatalogBackup {
+        guard let originalBytes else { throw StorageIssue.inaccessible }
+        return CatalogBackup(data: originalBytes, preferences: try AppSettings.exportPreferences())
+    }
+
+    func createFirstSemester(_ semester: Semester) throws {
+        guard state == .missing else { throw StorageIssue.changed }
+        var active = semester
+        active.isActive = true
+        let data = try CourseStorage.encodedCatalogData(CourseCatalog(semesters: [active]))
+        try restore(CatalogBackup(data: data))
+    }
+
+    private func checkOriginal() throws {
+        guard UIApplication.shared.isProtectedDataAvailable,
+              try CourseStorage.rawCatalogData(appGroupIdentifier: appGroupIdentifier) == originalBytes
+        else { throw StorageIssue.changed }
+    }
+
+    private func finishRestore(for bytes: Data?) throws {
+        try snapshots.finishRestore(for: bytes) { preferences in
+            let shared = try CourseStorage.sharedDefaults(appGroupIdentifier)
+            AppSettings.applyPreferences(try AppSettings.validatedPreferences(preferences), shared: shared)
+        }
+    }
+
+    func restore(_ backup: CatalogBackup) throws {
+        let restored = try backup.validatedCatalog()
+        if let preferences = backup.preferences { _ = try AppSettings.validatedPreferences(preferences) }
+        try checkOriginal()
+        if originalBytes != nil {
+            try snapshots.keep(currentBackup(), in: .beforeRestore)
+        }
+        try snapshots.keep(backup, in: .original)
+        try snapshots.stageRestore(backup)
+        try CourseStorage.saveCatalogData(backup.data, appGroupIdentifier: appGroupIdentifier)
+        originalBytes = backup.data
+        catalog = restored
+        do {
+            try finishRestore(for: backup.data)
+        } catch {
+            state = .snapshotFailed
+            return
+        }
+        selectedSemesterID = restored.activeSemester?.id
+        saveFailed = false
+        undoCatalog = nil
+        session = UUID()
+        state = .ready
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     var selectedSemester: Semester? {
@@ -67,28 +178,30 @@ final class CourseStore: ObservableObject {
     }
 
     func setActiveSemester(_ semester: Semester) {
+        var catalog = self.catalog
         catalog.semesters = catalog.semesters.map { current in
             var copy = current
             copy.isActive = current.id == semester.id
             return copy
         }
         selectedSemesterID = semester.id
-        persist()
+        persist(catalog)
     }
 
     func addSemester(title: String, startsOn: Date, endsOn: Date, isActive: Bool = false) {
+        var catalog = self.catalog
         let shouldActivate = catalog.semesters.isEmpty || isActive
         let semester = Semester(title: title, startsOn: startsOn, endsOn: endsOn, isActive: shouldActivate)
         catalog.semesters.append(semester)
         selectedSemesterID = semester.id
         if shouldActivate {
-            setActiveSemester(semester)
-        } else {
-            persist()
+            for index in catalog.semesters.indices { catalog.semesters[index].isActive = catalog.semesters[index].id == semester.id }
         }
+        persist(catalog)
     }
 
     func updateSemester(_ semester: Semester) {
+        var catalog = self.catalog
         guard let index = catalog.semesters.firstIndex(where: { $0.id == semester.id }) else { return }
         let previousSemester = catalog.semesters[index]
         var updatedSemester = semester
@@ -121,15 +234,20 @@ final class CourseStore: ObservableObject {
             }
         }
 
-        persist()
+        persist(catalog)
     }
 
     func deleteSemester(_ semester: Semester) {
+        var catalog = self.catalog
         let wasActive = semester.isActive
         catalog.semesters.removeAll { $0.id == semester.id }
+        let removed = Set(catalog.courses.filter { $0.semesterID == semester.id }.map(\.id))
         catalog.courses.removeAll { $0.semesterID == semester.id }
         catalog.replacementClasses.removeAll { $0.semesterID == semester.id }
         catalog.events.removeAll { $0.semesterID == semester.id }
+        for i in catalog.events.indices where catalog.events[i].courseID.map(removed.contains) == true {
+            catalog.events[i].courseID = nil
+        }
 
         if catalog.semesters.isEmpty {
             selectedSemesterID = nil
@@ -145,103 +263,131 @@ final class CourseStore: ObservableObject {
             selectedSemesterID = catalog.activeSemester?.id
         }
 
-        persist()
+        persist(catalog, canUndo: true)
     }
 
     func upsertCourse(_ course: Course) {
+        var catalog = self.catalog
         if let index = catalog.courses.firstIndex(where: { $0.id == course.id }) {
             catalog.courses[index] = course
         } else {
             catalog.courses.append(course)
         }
-        persist()
+        persist(catalog)
     }
 
     func importCourses(_ courses: [Course]) {
+        var catalog = self.catalog
         guard !courses.isEmpty else { return }
         for course in courses {
             if let index = catalog.courses.firstIndex(where: { $0.id == course.id }) {
                 catalog.courses[index] = course
-            } else {
+            } else if !catalog.courses.contains(where: { $0.sameSchedule(as: course) }) {
                 catalog.courses.append(course)
             }
         }
-        persist()
+        persist(catalog)
     }
 
-    func deleteCourse(_ course: Course) {
+    func deleteCourse(_ course: Course, includingEvents: Bool = false) {
+        var catalog = self.catalog
         catalog.courses.removeAll { $0.id == course.id }
         catalog.replacementClasses.removeAll { $0.courseID == course.id }
-        catalog.events.removeAll { $0.courseID == course.id }
-        persist()
+        if includingEvents {
+            catalog.events.removeAll { $0.courseID == course.id }
+        } else {
+            for i in catalog.events.indices where catalog.events[i].courseID == course.id {
+                catalog.events[i].courseID = nil
+            }
+        }
+        persist(catalog, canUndo: true)
     }
 
     func toggleCourseVisibility(_ course: Course, isVisible: Bool) {
+        var catalog = self.catalog
         guard let index = catalog.courses.firstIndex(where: { $0.id == course.id }) else { return }
         catalog.courses[index].isVisibleInSchedule = isVisible
-        persist()
+        persist(catalog)
     }
 
     func upsertReplacementClass(_ replacementClass: ReplacementClass) {
+        var catalog = self.catalog
         if let index = catalog.replacementClasses.firstIndex(where: { $0.id == replacementClass.id }) {
             catalog.replacementClasses[index] = replacementClass
         } else {
             catalog.replacementClasses.append(replacementClass)
         }
-        persist()
+        persist(catalog)
     }
 
     func deleteReplacementClass(_ replacementClass: ReplacementClass) {
+        var catalog = self.catalog
         catalog.replacementClasses.removeAll { $0.id == replacementClass.id }
-        persist()
+        persist(catalog, canUndo: true)
     }
 
     func upsertEventCategory(_ category: EventCategory) {
+        var catalog = self.catalog
         if let index = catalog.eventCategories.firstIndex(where: { $0.id == category.id }) {
             catalog.eventCategories[index] = category
         } else {
             catalog.eventCategories.append(category)
         }
-        persist()
+        persist(catalog)
     }
 
     func deleteEventCategory(_ category: EventCategory) {
+        var catalog = self.catalog
         catalog.eventCategories.removeAll { $0.id == category.id }
         catalog.events.removeAll { $0.categoryID == category.id }
-        persist()
+        persist(catalog, canUndo: true)
     }
 
     func upsertEvent(_ event: CourseEvent) {
+        var catalog = self.catalog
         if let index = catalog.events.firstIndex(where: { $0.id == event.id }) {
             catalog.events[index] = event
         } else {
             catalog.events.append(event)
         }
-        persist()
+        persist(catalog)
     }
 
     func setEventCompleted(_ event: CourseEvent, isCompleted: Bool) {
+        var catalog = self.catalog
         guard let index = catalog.events.firstIndex(where: { $0.id == event.id }) else { return }
         catalog.events[index].isCompleted = isCompleted
-        persist()
+        persist(catalog)
     }
 
     func deleteEvent(_ event: CourseEvent) {
+        var catalog = self.catalog
         catalog.events.removeAll { $0.id == event.id }
-        persist()
+        persist(catalog, canUndo: true)
     }
 
     func syncToWatch() {
+        guard state == .ready else { return }
         syncController?.send(catalog)
     }
 
-    private func persist() {
+    // Publish only after the previous value is recoverable and the write has been verified.
+    private func persist(_ proposed: CourseCatalog, canUndo: Bool = false) {
         do {
-            try CourseStorage.saveCatalog(catalog, appGroupIdentifier: appGroupIdentifier)
+            guard state == .ready else { throw StorageIssue.inaccessible }
+            try checkOriginal()
+            let bytes = try CourseStorage.encodedCatalogData(proposed)
+            try snapshots.keep(currentBackup(), in: .previous)
+            try CourseStorage.saveCatalogData(bytes, appGroupIdentifier: appGroupIdentifier)
+            originalBytes = bytes
+            undoCatalog = canUndo ? catalog : nil
+            catalog = proposed
+            saveFailed = false
             WidgetCenter.shared.reloadAllTimelines()
-            syncController?.send(catalog)
+            syncToWatch()
         } catch {
-            assertionFailure("Failed to save course catalog: \(error)")
+            selectedSemesterID = catalog.activeSemester?.id
+            saveFailed = true
         }
     }
 }

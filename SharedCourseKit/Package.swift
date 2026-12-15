@@ -15,6 +15,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "SharedCourseKit"),
+        .testTarget(name: "SharedCourseKitTests", dependencies: ["SharedCourseKit"]),
         .executableTarget(
             name: "CourseScheduleCheck",
             dependencies: ["SharedCourseKit"]

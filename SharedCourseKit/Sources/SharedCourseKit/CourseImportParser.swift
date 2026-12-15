@@ -1,37 +1,36 @@
 import Foundation
-import SharedCourseKit
 
-struct CourseImportPreview: Identifiable {
-    let id = UUID()
-    var courses: [Course]
-    var issues: [CourseImportIssue]
+public struct CourseImportPreview: Identifiable {
+    public let id = UUID()
+    public var courses: [Course]
+    public var issues: [CourseImportIssue]
 
-    var errors: [CourseImportIssue] {
+    public var errors: [CourseImportIssue] {
         issues.filter { $0.severity == .error }
     }
 
-    var warnings: [CourseImportIssue] {
+    public var warnings: [CourseImportIssue] {
         issues.filter { $0.severity == .warning }
     }
 
-    var canImport: Bool {
+    public var canImport: Bool {
         !courses.isEmpty && errors.isEmpty
     }
 }
 
-struct CourseImportIssue: Identifiable, Equatable {
-    enum Severity: Equatable {
+public struct CourseImportIssue: Identifiable, Equatable {
+    public enum Severity: Equatable {
         case error
         case warning
     }
 
-    let id = UUID()
-    var line: Int?
-    var severity: Severity
-    var message: String
+    public let id = UUID()
+    public var line: Int?
+    public var severity: Severity
+    public var message: String
 }
 
-enum CourseImportParser {
+public enum CourseImportParser {
     static let missingPlaceholder = "__MISSING__"
 
     private static let expectedHeader = [
@@ -55,12 +54,12 @@ enum CourseImportParser {
         "#FB923C", "#F43F5E", "#EC4899", "#A855F7", "#6366F1", "#64748B"
     ]
 
-    static func parse(_ csv: String, semester: Semester) -> CourseImportPreview {
+    public static func parse(_ csv: String, semester: Semester, existing: [Course] = []) -> CourseImportPreview {
         var issues: [CourseImportIssue] = []
         let rows: [[String]]
 
         do {
-            rows = try parseCSVRows(csv)
+            rows = try parseCSVRows(csv.hasPrefix("\u{FEFF}") ? String(csv.dropFirst()) : csv)
         } catch {
             return CourseImportPreview(
                 courses: [],
@@ -151,7 +150,11 @@ enum CourseImportParser {
                 continue
             }
 
-            let durationMinutes = record.durationMinutes ?? (endTime.totalMinutes - startTime.totalMinutes)
+            let durationMinutes = endTime.totalMinutes - startTime.totalMinutes
+            if normalizedValue(row[6]) != nil && record.durationMinutes != durationMinutes {
+                issues.append(CourseImportIssue(line: lineNumber, severity: .error, message: "持续时间应为 \(durationMinutes) 分钟，请核对起止时间。"))
+                continue
+            }
             let occurrence = CourseOccurrence(
                 weekday: weekday,
                 startHour: startTime.hour,
@@ -175,6 +178,16 @@ enum CourseImportParser {
                 groupOrder.append(key)
             }
 
+            guard let group = groups[key], group.name == courseName,
+                  group.instructor.isEmpty || record.instructor == nil || group.instructor == record.instructor else {
+                issues.append(CourseImportIssue(line: lineNumber, severity: .error, message: "同一课程编号对应多个名称或教师。"))
+                continue
+            }
+            if group.occurrences.contains(where: { $0.sameSchedule(as: occurrence) }) {
+                issues.append(CourseImportIssue(line: lineNumber, severity: .warning, message: "已跳过重复的上课时间。"))
+                continue
+            }
+
             if record.instructor == nil {
                 issues.append(CourseImportIssue(line: lineNumber, severity: .warning, message: "\(courseName) 缺少教师，将留空。"))
             }
@@ -185,7 +198,7 @@ enum CourseImportParser {
             groups[key]?.append(occurrence: occurrence, instructor: record.instructor)
         }
 
-        let courses = groupOrder.enumerated().compactMap { index, key -> Course? in
+        let parsed = groupOrder.enumerated().compactMap { index, key -> Course? in
             guard let draft = groups[key] else { return nil }
             let defaultLocation = draft.occurrences.first { !$0.location.isEmpty }?.location ?? ""
             return Course(
@@ -201,7 +214,15 @@ enum CourseImportParser {
             )
         }
 
-        if courses.isEmpty && !issues.contains(where: { $0.severity == .error }) {
+        var courses: [Course] = []
+        for course in parsed {
+            if existing.contains(where: { $0.sameSchedule(as: course) }) || courses.contains(where: { $0.sameSchedule(as: course) }) {
+                issues.append(CourseImportIssue(line: nil, severity: .warning, message: "已跳过重复课程「\(course.name)」。"))
+            } else {
+                courses.append(course)
+            }
+        }
+        if parsed.isEmpty && !issues.contains(where: { $0.severity == .error }) {
             issues.append(CourseImportIssue(line: nil, severity: .error, message: "没有找到可导入课程。"))
         }
 
@@ -229,7 +250,7 @@ enum CourseImportParser {
             } else if character == ",", !isInsideQuotes {
                 row.append(field)
                 field = ""
-            } else if (character == "\n" || character == "\r"), !isInsideQuotes {
+            } else if character.isNewline, !isInsideQuotes {
                 row.append(field)
                 field = ""
                 if !row.allSatisfy({ $0.isEmpty }) {
@@ -285,34 +306,46 @@ enum CourseImportParser {
         return compacted.isEmpty ? UUID().uuidString : compacted
     }
 
-    private static func parseWeekNumbers(_ text: String?) -> [Int] {
-        guard let text else { return [] }
+    public static func parseWeekNumbers(_ text: String?) -> [Int] {
+        guard let text, text.utf8.count <= 4096 else { return [] }
         let normalized = text
             .replacingOccurrences(of: "，", with: ",")
             .replacingOccurrences(of: "－", with: "-")
             .replacingOccurrences(of: "–", with: "-")
             .replacingOccurrences(of: "周", with: "")
-            .replacingOccurrences(of: "Week", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: "Weeks", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "Week", with: "", options: .caseInsensitive)
+        var weeks = Set<Int>()
+        for part in normalized.split(separator: ",", omittingEmptySubsequences: false) {
+            let bounds = part.split(separator: "-", omittingEmptySubsequences: false)
+            guard (1...2).contains(bounds.count),
+                  let lower = Int(bounds[0].trimmingCharacters(in: .whitespacesAndNewlines)),
+                  let upper = Int(bounds[bounds.count - 1].trimmingCharacters(in: .whitespacesAndNewlines)),
+                  lower > 0, upper >= lower, upper <= 520 else { return [] }
+            weeks.formUnion(lower...upper)
+        }
+        return weeks.sorted()
+    }
+}
 
-        let weeks = normalized
-            .split(separator: ",")
-            .flatMap { part -> [Int] in
-                let bounds = part
-                    .split(separator: "-", maxSplits: 1)
-                    .compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+private extension CourseOccurrence {
+    func sameSchedule(as other: Self) -> Bool {
+        var copy = self
+        copy.id = other.id
+        return copy == other
+    }
+}
 
-                if bounds.count == 2 {
-                    return Array(min(bounds[0], bounds[1])...max(bounds[0], bounds[1]))
-                }
-                if bounds.count == 1 {
-                    return [bounds[0]]
-                }
-                return []
-            }
-            .filter { $0 > 0 }
-
-        return Array(Set(weeks)).sorted()
+extension Course {
+    public func sameSchedule(as other: Course) -> Bool {
+        guard semesterID == other.semesterID, name == other.name, instructor == other.instructor,
+              occurrences.count == other.occurrences.count else { return false }
+        var unmatched = other.occurrences
+        for item in occurrences {
+            guard let index = unmatched.firstIndex(where: { $0.sameSchedule(as: item) }) else { return false }
+            unmatched.remove(at: index)
+        }
+        return true
     }
 }
 

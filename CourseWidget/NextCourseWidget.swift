@@ -5,6 +5,7 @@ import WidgetKit
 struct NextCourseEntry: TimelineEntry {
     let date: Date
     let nextCourse: ScheduledCourseInstance?
+    var unavailable = false
 }
 
 struct NextCourseProvider: TimelineProvider {
@@ -13,12 +14,19 @@ struct NextCourseProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (NextCourseEntry) -> Void) {
-        let catalog = CourseStorage.loadCatalog()
+        guard let catalog = try? CourseStorage.readCatalog() else {
+            completion(NextCourseEntry(date: Date(), nextCourse: nil, unavailable: true))
+            return
+        }
         completion(NextCourseEntry(date: Date(), nextCourse: WidgetSettings.nextItem(catalog: catalog)))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<NextCourseEntry>) -> Void) {
-        let catalog = CourseStorage.loadCatalog()
+        guard let catalog = try? CourseStorage.readCatalog() else {
+            let entry = NextCourseEntry(date: Date(), nextCourse: nil, unavailable: true)
+            completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(900))))
+            return
+        }
         let now = Date()
         let nextCourse = WidgetSettings.nextItem(after: now, catalog: catalog)
         let entry = NextCourseEntry(date: now, nextCourse: nextCourse)
@@ -63,7 +71,9 @@ private struct NextCourseWidgetView: View {
 
     var body: some View {
         Group {
-            if let nextCourse = entry.nextCourse {
+            if entry.unavailable {
+                Label("请打开 CourseMate 检查课表", systemImage: "calendar.badge.exclamationmark")
+            } else if let nextCourse = entry.nextCourse {
                 switch family {
                 case .systemMedium:
                     mediumView(nextCourse)
@@ -177,7 +187,8 @@ private struct NextCourseWidgetView: View {
     }
 
     private func timeRange(for nextCourse: ScheduledCourseInstance) -> String {
-        "\(nextCourse.startDate.formatted(date: .omitted, time: .shortened))-\(nextCourse.endDate.formatted(date: .omitted, time: .shortened))"
+        if CourseSchedule.isPointEvent(nextCourse) { return nextCourse.startDate.formatted(date: .omitted, time: .shortened) }
+        return "\(nextCourse.startDate.formatted(date: .omitted, time: .shortened))-\(nextCourse.endDate.formatted(date: .omitted, time: .shortened))"
     }
 
     private func displayLocation(for nextCourse: ScheduledCourseInstance) -> String? {
@@ -239,32 +250,12 @@ private struct WidgetSettings {
 
     static func nextItem(after date: Date = Date(), catalog: CourseCatalog) -> ScheduledCourseInstance? {
         let settings = current
-        if !settings.showsNextCourse && (!settings.showsNextEvent || !settings.globallyShowsEventsInWidget) {
-            return nil
-        }
-
-        let calendar = Calendar.autoupdatingCurrent
-        let fallbackSearchEnd = calendar.date(byAdding: .day, value: 21, to: date) ?? date.addingTimeInterval(21 * 24 * 60 * 60)
-        let fullSearchEnd = catalog.activeSemester.map { max($0.endsOn, fallbackSearchEnd) } ?? fallbackSearchEnd
-        let searchEnd = CourseSchedule.searchEnd(for: date, fullSearchEnd: fullSearchEnd, calendar: calendar, displayPolicy: settings.displayPolicy)
-        let interval = DateInterval(start: date, end: searchEnd)
-
-        return CourseSchedule.instances(in: interval, catalog: catalog, calendar: calendar, eventVisibilitySurface: .widget)
-            .filter { CourseSchedule.displayDeadline(for: $0, policy: settings.displayPolicy) > date }
-            .filter { instance in
-                switch instance.source {
-                case .event:
-                    return settings.showsNextEvent && settings.globallyShowsEventsInWidget
-                default:
-                    return settings.showsNextCourse
-                }
-            }
-            .min { left, right in
-                if left.startDate == right.startDate {
-                    return left.course.name < right.course.name
-                }
-                return left.startDate < right.startDate
-            }
+        return CourseSchedule.nextCourse(
+            after: date, catalog: catalog, eventVisibilitySurface: .widget,
+            displayPolicy: settings.displayPolicy,
+            includeCourses: settings.showsNextCourse,
+            includeEvents: settings.showsNextEvent && settings.globallyShowsEventsInWidget
+        )
     }
 }
 

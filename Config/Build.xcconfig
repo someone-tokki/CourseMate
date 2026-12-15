@@ -1,0 +1,18 @@
+MARKETING_VERSION = 1.1.0
+CURRENT_PROJECT_VERSION = 3
+
+// Override these values only in the ignored Local.xcconfig.
+CM_PHONE = com.example.coursemate
+CM_WIDGET = $(CM_PHONE).coursewidget
+CM_WATCH = $(CM_PHONE).watchkitapp
+CM_WATCH_WIDGET = $(CM_WATCH).watchcoursewidget
+CM_GROUP = group.$(CM_PHONE)
+#include? "Local.xcconfig"
+
+// Never use the device identity for simulator fixtures.
+CM_PHONE[sdk=*simulator*] = com.example.coursemate.sandbox
+CM_WIDGET[sdk=*simulator*] = $(CM_PHONE).coursewidget
+CM_WATCH[sdk=*simulator*] = $(CM_PHONE).watchkitapp
+CM_WATCH_WIDGET[sdk=*simulator*] = $(CM_WATCH).watchcoursewidget
+CM_GROUP[sdk=*simulator*] = group.$(CM_PHONE)
+DEVELOPMENT_TEAM[sdk=*simulator*] =

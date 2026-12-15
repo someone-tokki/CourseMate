@@ -31,105 +31,50 @@ final class WatchCourseCatalogSyncController: NSObject, ObservableObject, @unche
         }
     }
 
-    func refresh() {
-        let cachedCatalog = CourseStorage.loadCatalog(appGroupIdentifier: appGroupIdentifier)
-        Task { @MainActor in
-            self.catalog = cachedCatalog
-        }
-        requestLatestCatalog()
-    }
-
-    private nonisolated static func catalogData(from payload: [String: Any]) -> Data? {
-        payload[CourseStorage.catalogTransferDataKey] as? Data
-    }
+    func refresh() { requestLatestCatalog() }
 
     private func requestLatestCatalog() {
         guard let session, session.activationState == .activated else { return }
-
-        receiveDisplayPolicy(from: session.receivedApplicationContext)
-        if let data = Self.catalogData(from: session.receivedApplicationContext) {
-            receiveCatalogData(data)
-        }
-
+        receive(session.receivedApplicationContext)
         guard session.isReachable else { return }
+        session.sendMessage(["requestCatalog": true], replyHandler: { [weak self] reply in
+            self?.receive(reply)
+        }, errorHandler: nil)
+    }
 
-        session.sendMessage(
-            ["requestCatalog": true],
-            replyHandler: { [weak self] reply in
-                self?.receiveDisplayPolicy(from: reply)
-                guard let data = Self.catalogData(from: reply) else { return }
-                self?.receiveCatalogData(data)
-            },
-            errorHandler: { [weak self] _ in
-                guard let self else { return }
-                let cachedCatalog = CourseStorage.loadCatalog(appGroupIdentifier: self.appGroupIdentifier)
-                Task { @MainActor in
-                    self.catalog = cachedCatalog
+    private func receive(_ message: [String: Any]) {
+        guard let packet = WatchSnapshot(message: message) else { return }
+        Task { @MainActor in
+            do {
+                let shared = try CourseStorage.sharedDefaults(appGroupIdentifier)
+                let last = shared.integer(forKey: WatchSnapshot.revisionKey)
+                if packet.shouldAccept(after: last) {
+                    let next = try CourseStorage.decodeCatalog(from: packet.data)
+                    try CourseStorage.saveCatalogData(packet.data, appGroupIdentifier: appGroupIdentifier)
+                    NextItemDisplayPolicy.save(packet.policy, appGroupIdentifier: appGroupIdentifier)
+                    shared.set(packet.revision, forKey: WatchSnapshot.revisionKey)
+                    catalog = next
+                    WidgetCenter.shared.reloadAllTimelines()
                 }
+                guard packet.revision > 0, packet.revision >= last, session?.isReachable == true else { return }
+                session?.sendMessage([WatchSnapshot.acknowledgementKey: packet.revision], replyHandler: nil, errorHandler: nil)
+            } catch {
+                // Never replace the last good cache or acknowledge an invalid update.
+                return
             }
-        )
-    }
-
-    private func receiveCatalogData(_ data: Data) {
-        do {
-            let catalog = try CourseStorage.decodeCatalog(from: data)
-            try CourseStorage.saveCatalogData(data, appGroupIdentifier: appGroupIdentifier)
-            Task { @MainActor in
-                self.catalog = catalog
-                WidgetCenter.shared.reloadAllTimelines()
-            }
-        } catch {
-            assertionFailure("Failed to receive course catalog from iPhone: \(error)")
         }
-    }
-
-    private func receiveDisplayPolicy(from payload: [String: Any]) {
-        let currentPolicy = NextItemDisplayPolicy.load(appGroupIdentifier: appGroupIdentifier)
-        let policy = NextItemDisplayPolicy(
-            durationProgressPercentage: payload[NextItemDisplayPolicy.durationProgressPercentageKey] as? Int ?? currentPolicy.durationProgressPercentage,
-            pointEventGraceMinutes: payload[NextItemDisplayPolicy.pointEventGraceMinutesKey] as? Int ?? currentPolicy.pointEventGraceMinutes,
-            onlyShowsToday: payload[NextItemDisplayPolicy.onlyShowsTodayKey] as? Bool ?? currentPolicy.onlyShowsToday
-        )
-        NextItemDisplayPolicy.save(policy, appGroupIdentifier: appGroupIdentifier)
     }
 }
 
 extension WatchCourseCatalogSyncController: WCSessionDelegate {
-    nonisolated func session(
-        _ session: WCSession,
-        activationDidCompleteWith activationState: WCSessionActivationState,
-        error: Error?
-    ) {
-        guard activationState == .activated else { return }
-        requestLatestCatalog()
+    func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
+        if state == .activated { requestLatestCatalog() }
     }
 
-    nonisolated func session(
-        _ session: WCSession,
-        didReceiveApplicationContext applicationContext: [String: Any]
-    ) {
-        receiveDisplayPolicy(from: applicationContext)
-        guard let data = Self.catalogData(from: applicationContext) else { return }
-        receiveCatalogData(data)
+    func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        receive(applicationContext)
     }
 
-    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
-        receiveDisplayPolicy(from: userInfo)
-        guard let data = Self.catalogData(from: userInfo) else { return }
-        receiveCatalogData(data)
-    }
-
-    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
-        receiveDisplayPolicy(from: message)
-        guard let data = Self.catalogData(from: message) else { return }
-        receiveCatalogData(data)
-    }
-
-    #if os(iOS)
-    nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
-
-    nonisolated func sessionDidDeactivate(_ session: WCSession) {
-        session.activate()
-    }
-    #endif
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) { receive(userInfo) }
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any]) { receive(message) }
 }

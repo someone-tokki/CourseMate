@@ -1,5 +1,6 @@
 import SharedCourseKit
 import SwiftUI
+import Combine
 
 @main
 struct WatchCourseMateApp: App {
@@ -179,7 +180,8 @@ private struct WatchEventRow: View {
     }
 
     private var timeRange: String {
-        "\(item.startDate.formatted(date: .omitted, time: .shortened))-\(item.endDate.formatted(date: .omitted, time: .shortened))"
+        if CourseSchedule.isPointEvent(item) { return item.startDate.formatted(date: .omitted, time: .shortened) }
+        return "\(item.startDate.formatted(date: .omitted, time: .shortened))-\(item.endDate.formatted(date: .omitted, time: .shortened))"
     }
 
     private var statusText: String? {

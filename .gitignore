@@ -25,3 +25,10 @@ Package.resolved
 
 # Local promotional/exported assets
 Promo/
+
+# Local signing, device exports and private timetable backups
+Config/Local.xcconfig
+*.ipa
+*.xcappdata/
+*.coursemate
+CourseMate-*.json

@@ -2,6 +2,7 @@ import SharedCourseKit
 import SwiftUI
 
 struct CourseEditorView: View {
+    @EnvironmentObject private var store: CourseStore
     @EnvironmentObject private var appSettings: AppSettings
     @Environment(\.dismiss) private var dismiss
     @State private var draft: CourseDraft
@@ -22,10 +23,10 @@ struct CourseEditorView: View {
         onDelete: (() -> Void)? = nil
     ) {
         let draftPersistenceKey = Self.persistenceKey(course: course, semester: semester)
-        let initialDraft = DraftPersistence.load(CourseDraft.self, for: draftPersistenceKey)
-            ?? CourseDraft(course: course, semester: semester)
+        let baseDraft = CourseDraft(course: course, semester: semester)
+        let initialDraft = DraftPersistence.load(CourseDraft.self, for: draftPersistenceKey) ?? baseDraft
         _draft = State(initialValue: initialDraft)
-        _originalDraft = State(initialValue: CourseDraft(course: course, semester: semester))
+        _originalDraft = State(initialValue: baseDraft)
         self.draftPersistenceKey = draftPersistenceKey
         self.isPresentedModally = isPresentedModally
         self.onSave = onSave
@@ -102,13 +103,24 @@ struct CourseEditorView: View {
         .navigationBarBackButtonHidden(!isPresentedModally && hasUnsavedChanges)
         .interactiveDismissDisabled(hasUnsavedChanges)
         .alert(text.deleteCourseAlertTitle, isPresented: $isConfirmingDelete) {
-            Button(text.deleteButton, role: .destructive) {
+            Button(text.localized("删除课程，保留事件", "Delete Course, Keep Events"), role: .destructive) {
                 onDelete?()
+                guard !store.saveFailed else { return }
+                DraftPersistence.clear(draftPersistenceKey)
                 dismiss()
+            }
+            if let course = store.catalog.courses.first(where: { $0.id == draft.id }),
+               store.catalog.events.contains(where: { $0.courseID == course.id }) {
+                Button(text.localized("同时删除关联事件", "Also Delete Events"), role: .destructive) {
+                    store.deleteCourse(course, includingEvents: true)
+                    guard !store.saveFailed else { return }
+                    DraftPersistence.clear(draftPersistenceKey)
+                    dismiss()
+                }
             }
             Button(text.cancelButton, role: .cancel) {}
         } message: {
-            Text(text.deleteCourseMessage)
+            Text(store.courseRemovalMessage(draft.id, text: text))
         }
         .alert(text.discardChangesAlertTitle, isPresented: $isConfirmingDiscard) {
             Button(text.discardChangesButton, role: .destructive) {
@@ -130,10 +142,12 @@ struct CourseEditorView: View {
 
             ToolbarItem(placement: .confirmationAction) {
                 Button(text.saveButton) {
-                    let course = draft.makeCourse()
+                    let existing = store.catalog.courses.first { $0.id == draft.id }
+                    let course = draft.makeCourse(preserving: existing, original: originalDraft)
+                    onSave(course)
+                    guard !store.saveFailed else { return }
                     originalDraft = draft
                     DraftPersistence.clear(draftPersistenceKey)
-                    onSave(course)
                     dismiss()
                 }
                 .disabled(!draft.canSave)
@@ -257,14 +271,24 @@ private struct CourseDraft: Codable, Equatable {
 
     var canSave: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && startsOn < endsOn
+            && Calendar.current.compare(startsOn, to: endsOn, toGranularity: .day) != .orderedDescending
             && !occurrences.isEmpty
             && occurrences.allSatisfy(\.canSave)
     }
 
-    func makeCourse() -> Course {
-        let normalizedOccurrences = occurrences.map(\.courseOccurrence)
-        let defaultLocation = normalizedOccurrences.first?.location.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    func makeCourse(preserving existing: Course?, original: CourseDraft) -> Course {
+        // The form displays inherited semester dates and rooms. Leave them inherited on unrelated edits.
+        let keepLocations = existing != nil && occurrences.map(\.location) == original.occurrences.map(\.location)
+        let normalizedOccurrences = occurrences.map { row in
+            guard keepLocations, let saved = existing?.occurrences.first(where: { $0.id == row.id }) else {
+                return row.courseOccurrence
+            }
+            if original.occurrences.contains(row) { return saved }
+            var changed = row.courseOccurrence
+            changed.location = saved.location
+            return changed
+        }
+        let defaultLocation = keepLocations ? location : normalizedOccurrences.first?.location ?? ""
 
         return Course(
             id: id,
@@ -273,8 +297,8 @@ private struct CourseDraft: Codable, Equatable {
             location: defaultLocation,
             instructor: instructor.trimmingCharacters(in: .whitespacesAndNewlines),
             colorHex: colorHex,
-            startsOn: startsOn,
-            endsOn: endsOn,
+            startsOn: existing != nil && startsOn == original.startsOn ? existing?.startsOn : startsOn,
+            endsOn: existing != nil && endsOn == original.endsOn ? existing?.endsOn : endsOn,
             isVisibleInSchedule: isVisibleInSchedule,
             occurrences: normalizedOccurrences
         )
@@ -364,43 +388,13 @@ private struct OccurrenceDraft: Codable, Identifiable, Equatable {
     }
 
     private var parsedWeekNumbers: [Int] {
-        Self.parseWeekNumbers(weekNumbersText)
+        CourseImportParser.parseWeekNumbers(weekNumbersText)
     }
 
     private var parsedDurationMinutes: Int? {
         let trimmed = durationMinutesText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let minutes = Int(trimmed), (1...1440).contains(minutes) else { return nil }
         return minutes
-    }
-
-    private static func parseWeekNumbers(_ text: String) -> [Int] {
-        let normalized = text
-            .replacingOccurrences(of: "，", with: ",")
-            .replacingOccurrences(of: "－", with: "-")
-            .replacingOccurrences(of: "–", with: "-")
-
-        let weeks = normalized
-            .split(separator: ",")
-            .flatMap { part -> [Int] in
-                let bounds = part
-                    .split(separator: "-", maxSplits: 1)
-                    .compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-
-                if bounds.count == 2 {
-                    let lower = min(bounds[0], bounds[1])
-                    let upper = max(bounds[0], bounds[1])
-                    return Array(lower...upper)
-                }
-
-                if bounds.count == 1 {
-                    return [bounds[0]]
-                }
-
-                return []
-            }
-            .filter { $0 > 0 }
-
-        return Array(Set(weeks)).sorted()
     }
 
     private static func formatWeekNumbers(_ weekNumbers: [Int]) -> String {

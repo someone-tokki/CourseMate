@@ -20,9 +20,7 @@ course_key,course_name,instructor,weekday,start_time,end_time,duration_minutes,l
 每一条课程记录必须至少具备：
 1. course_name
 2. weekday
-3. 上课时间信息，满足以下两种情况之一：
-   - 有 start_time 和 end_time
-   - 或者有 start_period 和 end_period
+3. 具体的 start_time 和 end_time。节次只能作为补充，缺少时间时先索要作息表。
 
 如果课程名称或上课时间完全无法判断，不要输出这条记录。
 
@@ -79,8 +77,7 @@ __MISSING__
    - location 填 __MISSING__
 
 7. 如果 timetable 只提供节次，不提供具体时间：
-   - 填写 start_period 和 end_period
-   - start_time、end_time、duration_minutes 填 __MISSING__
+   - 请先向用户索要节次对应的作息表，取得具体时间后再生成 CSV。不可推测具体时间。
 
 8. 如果 timetable 提供类似 “1-2”, “3-4”, “第5-6节”：
    - start_period 填第一个数字
@@ -134,10 +131,10 @@ saturday
 sunday
 
 start_time:
-HH:mm 格式。没有具体时间则填 __MISSING__。
+HH:mm 格式，必填。
 
 end_time:
-HH:mm 格式。没有具体时间则填 __MISSING__。
+HH:mm 格式，必填。
 
 duration_minutes:
 如果 start_time 和 end_time 都存在，必须计算分钟数。
@@ -199,14 +196,7 @@ daxueyingyu,大学英语,__MISSING__,tuesday,10:20,11:50,90,B203,everyWeek,__MIS
 周二    __空__            大学英语
 周三    数据结构          __空__
 
-正确 CSV：
-
-course_key,course_name,instructor,weekday,start_time,end_time,duration_minutes,location,week_pattern,week_numbers,start_period,end_period,notes
-data_structure,数据结构,__MISSING__,monday,__MISSING__,__MISSING__,__MISSING__,__MISSING__,everyWeek,__MISSING__,1,2,__MISSING__
-daxueyingyu,大学英语,__MISSING__,tuesday,__MISSING__,__MISSING__,__MISSING__,__MISSING__,everyWeek,__MISSING__,3,4,__MISSING__
-data_structure,数据结构,__MISSING__,wednesday,__MISSING__,__MISSING__,__MISSING__,__MISSING__,everyWeek,__MISSING__,1,2,__MISSING__
-
-示例 3：单元格内有多行信息
+此时需要先索要作息表，确认具体时间后才能生成 CSV。\n\n示例 3：单元格内有多行信息
 
 原始单元格：
 周五 14:00-15:30
