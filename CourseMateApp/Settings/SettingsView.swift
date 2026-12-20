@@ -1,7 +1,6 @@
 import SharedCourseKit
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 import UserNotifications
 import WidgetKit
 import EventKit
@@ -13,11 +12,6 @@ struct SettingsView: View {
     @EnvironmentObject private var notificationScheduler: NotificationScheduler
     @EnvironmentObject private var systemCalendarSyncController: SystemCalendarSyncController
     @State private var isConfirmingReset = false
-    @State private var isShowingCourseCSVImporter = false
-    @State private var isShowingPastedCourseCSVImporter = false
-    @State private var courseImportPreview: CourseImportPreview?
-    @State private var importStatusMessage = ""
-    @State private var isShowingImportStatus = false
 
     private var text: AppText {
         appSettings.text
@@ -52,13 +46,14 @@ struct SettingsView: View {
             Form {
                 languageSection
                 Section {
-                    NavigationLink {
-                        DataBackupView()
-                    } label: {
-                        Label(text.localized("数据与备份", "Data & Backups"), systemImage: "externaldrive.badge.checkmark")
-                    }
+                    settingsLink(
+                        title: text.localized("数据与备份", "Data & Backups"),
+                        subtitle: text.localized("导入课程、备份和恢复课表", "Import courses, back up and restore schedules"),
+                        systemImage: "externaldrive.fill",
+                        tint: .indigo,
+                        destination: DataBackupView()
+                    )
                 }
-                courseImportSection
                 primarySettingsSection
                 connectedSettingsSection
                 supportSettingsSection
@@ -72,27 +67,6 @@ struct SettingsView: View {
                 Button(text.cancelButton, role: .cancel) {}
             } message: {
                 Text(text.localized("课程、学期和事件数据会保留，只恢复设置默认值。", "Courses, semesters, and events stay untouched. Only settings return to defaults."))
-            }
-            .alert(text.localized("课程导入", "Course Import"), isPresented: $isShowingImportStatus) {
-                Button(text.doneButton, role: .cancel) {}
-            } message: {
-                Text(importStatusMessage)
-            }
-            .fileImporter(
-                isPresented: $isShowingCourseCSVImporter,
-                allowedContentTypes: [.commaSeparatedText, .plainText, .text],
-                allowsMultipleSelection: false
-            ) { result in
-                handleCourseImportFile(result)
-            }
-            .sheet(item: $courseImportPreview) { preview in
-                CourseImportPreviewView(preview: preview)
-            }
-            .sheet(isPresented: $isShowingPastedCourseCSVImporter) {
-                CourseImportPasteView { csv in
-                    handlePastedCourseCSV(csv)
-                }
-                .environmentObject(appSettings)
             }
             .onChange(of: appSettings.widgetShowsNextCourse) { _, _ in reloadWidgets() }
             .onChange(of: appSettings.widgetShowsNextEvent) { _, _ in reloadWidgets() }
@@ -116,41 +90,6 @@ struct SettingsView: View {
                 await notificationScheduler.refreshStatus()
                 systemCalendarSyncController.refreshStatus()
             }
-        }
-    }
-
-    private var courseImportSection: some View {
-        Section {
-            Button {
-                UIPasteboard.general.string = CourseImportPrompt.timetableCSV
-                showImportStatus(text.localized("已复制课程提取 Prompt。", "Course extraction prompt copied."))
-            } label: {
-                Label(text.localized("复制课程提取 Prompt", "Copy Course Extraction Prompt"), systemImage: "doc.on.doc")
-            }
-
-            Button {
-                guard store.selectedSemester != nil else {
-                    showImportStatus(text.localized("请先创建或选择一个学期，再导入课程。", "Create or select a semester before importing courses."))
-                    return
-                }
-                isShowingCourseCSVImporter = true
-            } label: {
-                Label(text.localized("从 CSV 导入课程", "Import Courses from CSV"), systemImage: "square.and.arrow.down")
-            }
-
-            Button {
-                guard store.selectedSemester != nil else {
-                    showImportStatus(text.localized("请先创建或选择一个学期，再导入课程。", "Create or select a semester before importing courses."))
-                    return
-                }
-                isShowingPastedCourseCSVImporter = true
-            } label: {
-                Label(text.localized("粘贴 CSV 内容导入", "Paste CSV Content"), systemImage: "doc.text")
-            }
-        } header: {
-            Text(text.localized("课程导入", "Course Import"))
-        } footer: {
-            Text(text.localized("先复制 Prompt，让 AI 从课表截图、网页或 PDF 生成标准 CSV。若 AI 能生成文件，请选择 CSV 文件导入；若只能输出文字，请直接粘贴完整 CSV 内容。", "Copy the prompt first and ask an AI to turn a timetable screenshot, web page, or PDF into standard CSV. If it can create a file, import the CSV file. If it only returns text, paste the full CSV content."))
         }
     }
 
@@ -686,98 +625,5 @@ struct SettingsView: View {
 
     private func reloadWidgets() {
         WidgetCenter.shared.reloadAllTimelines()
-    }
-
-    private func handleCourseImportFile(_ result: Result<[URL], Error>) {
-        guard let semester = store.selectedSemester else {
-            showImportStatus(text.localized("请先创建或选择一个学期，再导入课程。", "Create or select a semester before importing courses."))
-            return
-        }
-
-        do {
-            guard let url = try result.get().first else { return }
-            let didStartAccessing = url.startAccessingSecurityScopedResource()
-            defer {
-                if didStartAccessing {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
-
-            let data = try Data(contentsOf: url)
-            guard let csv = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
-                showImportStatus(text.localized("无法读取文件编码。请导出为 UTF-8 CSV 后重试。", "Could not read the file encoding. Export as UTF-8 CSV and try again."))
-                return
-            }
-
-            courseImportPreview = CourseImportParser.parse(csv, semester: semester, existing: store.coursesForSelectedSemester)
-        } catch {
-            showImportStatus(text.localized("无法读取 CSV 文件：\(error.localizedDescription)", "Could not read the CSV file: \(error.localizedDescription)"))
-        }
-    }
-
-    private func handlePastedCourseCSV(_ csv: String) {
-        guard let semester = store.selectedSemester else {
-            showImportStatus(text.localized("请先创建或选择一个学期，再导入课程。", "Create or select a semester before importing courses."))
-            return
-        }
-
-        let trimmed = csv.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            showImportStatus(text.localized("请先粘贴 CSV 内容。", "Paste CSV content first."))
-            return
-        }
-
-        isShowingPastedCourseCSVImporter = false
-        courseImportPreview = CourseImportParser.parse(trimmed, semester: semester, existing: store.coursesForSelectedSemester)
-    }
-
-    private func showImportStatus(_ message: String) {
-        importStatusMessage = message
-        isShowingImportStatus = true
-    }
-}
-
-private struct CourseImportPasteView: View {
-    @EnvironmentObject private var appSettings: AppSettings
-    @Environment(\.dismiss) private var dismiss
-    @State private var csvText = ""
-
-    let onImport: (String) -> Void
-
-    private var text: AppText {
-        appSettings.text
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextEditor(text: $csvText)
-                        .font(.system(.body, design: .monospaced))
-                        .frame(minHeight: 280)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } header: {
-                    Text(text.localized("CSV 内容", "CSV Content"))
-                } footer: {
-                    Text(text.localized("粘贴 AI 输出的完整 CSV，包括第一行表头。", "Paste the full CSV from the AI, including the header row."))
-                }
-            }
-            .navigationTitle(text.localized("粘贴 CSV", "Paste CSV"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(text.cancelButton) {
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(text.localized("预览", "Preview")) {
-                        onImport(csvText)
-                    }
-                    .disabled(csvText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
     }
 }
