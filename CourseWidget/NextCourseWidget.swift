@@ -27,39 +27,27 @@ struct NextCourseProvider: TimelineProvider {
             completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(900))))
             return
         }
-        let now = Date()
-        let nextCourse = WidgetSettings.nextItem(after: now, catalog: catalog)
-        let entry = NextCourseEntry(date: now, nextCourse: nextCourse)
         let settings = WidgetSettings.current
-
-        let refreshDate = nextCourse.map { course in
-            let relevantDate = CourseSchedule.displayDeadline(for: course, policy: settings.displayPolicy)
-            return relevantDate.addingTimeInterval(60)
-        } ?? Self.emptyRefreshDate(after: now, displayPolicy: settings.displayPolicy)
-
-        completion(Timeline(entries: [entry], policy: .after(refreshDate)))
-    }
-
-    private static func emptyRefreshDate(after date: Date, displayPolicy: NextItemDisplayPolicy) -> Date {
-        let calendar = Calendar.autoupdatingCurrent
-        if displayPolicy.onlyShowsToday,
-           let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: date)) {
-            return tomorrow.addingTimeInterval(60)
-        }
-
-        return calendar.date(byAdding: .hour, value: 1, to: date) ?? date.addingTimeInterval(3600)
+        let plan = CourseSchedule.widgetTimeline(
+            from: Date(), catalog: catalog, surface: .widget, policy: settings.displayPolicy,
+            includeCourses: settings.showsNextCourse,
+            includeEvents: settings.showsNextEvent && settings.globallyShowsEventsInWidget
+        )
+        let entries = plan.changes.map { NextCourseEntry(date: $0.date, nextCourse: $0.item) }
+        completion(Timeline(entries: entries, policy: .after(plan.refresh)))
     }
 }
 
 struct NextCourseWidget: Widget {
     let kind = "NextCourseWidget"
+    private let language = AppLanguage.load()
 
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: NextCourseProvider()) { entry in
             NextCourseWidgetView(entry: entry)
         }
-        .configurationDisplayName("下一事件")
-        .description("显示下一节课或下一事件的名称、时间和地点。")
+        .configurationDisplayName(language.localized("下一事件", "Up Next"))
+        .description(language.localized("显示下一节课或下一事件的名称、时间和地点。", "See the name, time and location of your next class or event."))
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -68,11 +56,12 @@ private struct NextCourseWidgetView: View {
     @Environment(\.widgetFamily) private var family
     let entry: NextCourseEntry
     private let settings = WidgetSettings.current
+    private let language = AppLanguage.load()
 
     var body: some View {
         Group {
             if entry.unavailable {
-                Label("请打开 CourseMate 检查课表", systemImage: "calendar.badge.exclamationmark")
+                Label(language.localized("请打开 CourseMate 检查课表", "Open CourseMate to check your schedule"), systemImage: "calendar.badge.exclamationmark")
             } else if let nextCourse = entry.nextCourse {
                 switch family {
                 case .systemMedium:
@@ -173,11 +162,13 @@ private struct NextCourseWidgetView: View {
         VStack(alignment: .leading, spacing: 8) {
             Image(systemName: "calendar")
                 .font(.title2)
-            Text(settings.displayPolicy.onlyShowsToday ? "今日无剩余日程" : "没有即将开始的事件")
+            Text(settings.displayPolicy.onlyShowsToday
+                 ? language.localized("今日无剩余日程", "Nothing else today")
+                 : language.localized("没有即将开始的事件", "Nothing coming up"))
                 .font(.headline)
                 .lineLimit(2)
             if !settings.displayPolicy.onlyShowsToday {
-                Text("去 App 里添加课程或事件")
+                Text(language.localized("去 App 里添加课程或事件", "Add a class or event in the app"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -198,15 +189,15 @@ private struct NextCourseWidgetView: View {
 
     private func title(for nextCourse: ScheduledCourseInstance, compact: Bool) -> String {
         if case .event = nextCourse.source {
-            return compact ? "下一事件" : "下一事件"
+            return language.localized("下一事件", "Next Event")
         }
-        return compact ? "下一节" : "下一节课"
+        return language.localized(compact ? "下一节" : "下一节课", "Next Class")
     }
 
     private func badge(for nextCourse: ScheduledCourseInstance) -> String? {
         switch nextCourse.source {
         case .replacement:
-            return "额外加课"
+            return language.localized("额外加课", "Extra Class")
         case .event(_, let category):
             return category.name
         case .recurring:

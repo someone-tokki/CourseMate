@@ -2,6 +2,25 @@ import Foundation
 import Testing
 @testable import SharedCourseKit
 
+@Test func legacyCatalogStaysReadableAndNewWritesDeclareTheirSchema() throws {
+    let legacy = Data(#"{"semesters":[],"courses":[]}"#.utf8)
+    let backup = try CatalogBackup.decode(CatalogBackup(data: legacy).encoded())
+    #expect(backup.data == legacy)
+    let current = try CourseStorage.encodedCatalogData(backup.validatedCatalog())
+    let json = try #require(try JSONSerialization.jsonObject(with: current) as? [String: Any])
+    #expect(json["schemaVersion"] as? Int == 1)
+    #expect(try CourseStorage.decodeCatalog(from: current) == CourseCatalog())
+
+    let group = "version-check." + UUID().uuidString
+    let suite = try CourseStorage.sharedDefaults(group)
+    defer { suite.removePersistentDomain(forName: group) }
+    try CourseStorage.saveCatalogData(legacy, appGroupIdentifier: group)
+    let newer = Data(#"{"schemaVersion":2,"unexpected":true}"#.utf8)
+    #expect(throws: StorageIssue.unsupported) { try CourseStorage.saveCatalogData(newer, appGroupIdentifier: group) }
+    #expect(throws: StorageIssue.unsupported) { try CatalogBackup(data: newer).validatedCatalog() }
+    #expect(try CourseStorage.rawCatalogData(appGroupIdentifier: group) == legacy)
+}
+
 @Test func storageDistinguishesMissingEmptyAndDamaged() throws {
     let group = "test." + UUID().uuidString
     let suite = try CourseStorage.sharedDefaults(group)

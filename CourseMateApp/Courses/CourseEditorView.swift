@@ -14,6 +14,7 @@ struct CourseEditorView: View {
     private let onDelete: (() -> Void)?
     private let isPresentedModally: Bool
     private let draftPersistenceKey: String
+    private let semester: Semester
 
     init(
         course: Course?,
@@ -28,6 +29,7 @@ struct CourseEditorView: View {
         _draft = State(initialValue: initialDraft)
         _originalDraft = State(initialValue: baseDraft)
         self.draftPersistenceKey = draftPersistenceKey
+        self.semester = semester
         self.isPresentedModally = isPresentedModally
         self.onSave = onSave
         self.onDelete = onDelete
@@ -67,6 +69,7 @@ struct CourseEditorView: View {
             } footer: {
                 Text(text.courseDurationFooter)
             }
+            .environment(\.timeZone, semester.schoolCalendar().timeZone)
 
             Section(text.colorSection) {
                 ColorPalettePicker(
@@ -77,6 +80,9 @@ struct CourseEditorView: View {
             }
 
             Section(text.classTimesSection) {
+                if let zone = semester.timeZoneIdentifier, zone != TimeZone.current.identifier {
+                    LabeledContent(text.localized("学校时区", "School Time Zone"), value: zone)
+                }
                 ForEach($draft.occurrences) { $occurrence in
                     OccurrenceEditorRow(occurrence: $occurrence)
                 }
@@ -150,7 +156,7 @@ struct CourseEditorView: View {
                     DraftPersistence.clear(draftPersistenceKey)
                     dismiss()
                 }
-                .disabled(!draft.canSave)
+                .disabled(!draft.canSave(calendar: semester.schoolCalendar()))
             }
         }
         .onChange(of: draft) { _, newValue in
@@ -269,9 +275,9 @@ private struct CourseDraft: Codable, Equatable {
         self.isNewCourse = course == nil
     }
 
-    var canSave: Bool {
+    func canSave(calendar: Calendar) -> Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && Calendar.current.compare(startsOn, to: endsOn, toGranularity: .day) != .orderedDescending
+            && calendar.compare(startsOn, to: endsOn, toGranularity: .day) != .orderedDescending
             && !occurrences.isEmpty
             && occurrences.allSatisfy(\.canSave)
     }

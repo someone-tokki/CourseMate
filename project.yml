@@ -20,6 +20,8 @@ targets:
     platform: iOS
     sources:
       - CourseMateApp
+      - path: Config/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: SharedCourseKit
       - target: CourseWidget
@@ -40,6 +42,8 @@ targets:
     platform: iOS
     sources:
       - CourseWidget
+      - path: Config/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: SharedCourseKit
     settings:
@@ -53,8 +57,11 @@ targets:
   WatchCourseMateApp:
     type: application
     platform: watchOS
+    productName: CourseMateWatch
     sources:
       - WatchCourseMateApp
+      - path: Config/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: SharedCourseKit
       - target: WatchCourseWidget
@@ -73,6 +80,8 @@ targets:
     platform: watchOS
     sources:
       - WatchCourseWidget
+      - path: Config/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: SharedCourseKit
     settings:

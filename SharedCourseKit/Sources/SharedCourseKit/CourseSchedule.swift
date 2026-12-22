@@ -8,8 +8,6 @@ public enum CourseSchedule {
     }
 
     public static func weekInterval(containing date: Date, calendar: Calendar = .autoupdatingCurrent) -> DateInterval {
-        let calendar = calendar
-
         if let interval = calendar.dateInterval(of: .weekOfYear, for: date) {
             return interval
         }
@@ -35,14 +33,36 @@ public enum CourseSchedule {
         )
     }
 
+    private static func firstWeekStart(_ semester: Semester, calendar: Calendar) -> Date {
+        let start = calendar.startOfDay(for: semester.startsOn)
+        guard let weekday = semester.firstWeekday else { return start }
+        let offset = (calendar.component(.weekday, from: start) - weekday.rawValue + 7) % 7
+        return calendar.date(byAdding: .day, value: -offset, to: start) ?? start
+    }
+
+    /// Preview the same boundaries used by the recurrence engine, clipped to actual term dates.
+    public static func firstThreeWeeks(of semester: Semester, calendar: Calendar = .autoupdatingCurrent) -> [DateInterval] {
+        let calendar = semester.schoolCalendar(using: calendar)
+        let anchor = firstWeekStart(semester, calendar: calendar)
+        let first = calendar.startOfDay(for: semester.startsOn)
+        guard let end = calendar.dateInterval(of: .day, for: semester.endsOn)?.end else { return [] }
+        return (0..<3).compactMap { index in
+            guard let start = calendar.date(byAdding: .day, value: 7 * index, to: anchor),
+                  let next = calendar.date(byAdding: .day, value: 7, to: start),
+                  max(start, first) < min(next, end) else { return nil }
+            return DateInterval(start: max(first, start), end: min(end, next))
+        }
+    }
+
     public static func weekNumber(
         for date: Date,
         semester: Semester,
         calendar: Calendar = .autoupdatingCurrent
     ) -> Int? {
-        let semesterStart = calendar.startOfDay(for: semester.startsOn)
+        let calendar = semester.schoolCalendar(using: calendar)
+        let semesterStart = firstWeekStart(semester, calendar: calendar)
         let targetDate = calendar.startOfDay(for: date)
-        guard targetDate >= semesterStart else { return nil }
+        guard targetDate >= calendar.startOfDay(for: semester.startsOn) else { return nil }
 
         let elapsedDays = calendar.dateComponents([.day], from: semesterStart, to: targetDate).day ?? 0
         return elapsedDays / 7 + 1
@@ -78,9 +98,11 @@ public enum CourseSchedule {
         )
 
         guard let semester = catalog.activeSemester else {
-            return eventInstances.sorted { $0.startDate < $1.startDate }
+            return eventInstances.sorted(by: startsEarlier)
         }
 
+        // View windows and single events are absolute instants. Only class rules run in school time.
+        let school = semester.schoolCalendar(using: calendar)
         let visibleCourses = catalog.visibleCoursesForActiveSemester
         let visibleCourseIDs = Set(visibleCourses.map(\.id))
         let replacementClasses = catalog.replacementClassesForActiveSemester.filter { visibleCourseIDs.contains($0.courseID) }
@@ -94,14 +116,14 @@ public enum CourseSchedule {
                     occurrence: occurrence,
                     in: interval,
                     semester: semester,
-                    calendar: calendar
+                    calendar: school
                 )
             }
         }
 
         let activeRecurringInstances = recurringInstances.filter { instance in
             !cancellations.contains { cancellation in
-                cancels(cancellation, instance: instance, calendar: calendar)
+                cancels(cancellation, instance: instance, calendar: school)
             }
         }
 
@@ -111,12 +133,16 @@ public enum CourseSchedule {
                 courses: visibleCourses,
                 in: interval,
                 semester: semester,
-                calendar: calendar
+                calendar: school
             )
         }
 
-        return (activeRecurringInstances + extraInstances + eventInstances)
-        .sorted { $0.startDate < $1.startDate }
+        return (activeRecurringInstances + extraInstances + eventInstances).sorted(by: startsEarlier)
+    }
+
+    private static func startsEarlier(_ left: ScheduledCourseInstance, _ right: ScheduledCourseInstance) -> Bool {
+        if left.startDate == right.startDate { return left.course.name < right.course.name }
+        return left.startDate < right.startDate
     }
 
     /// Reminders and system calendars both need classes, independent of event visibility.
@@ -143,35 +169,90 @@ public enum CourseSchedule {
         includeCourses: Bool = true,
         includeEvents: Bool = true
     ) -> ScheduledCourseInstance? {
-        let fallbackSearchEnd = calendar.date(byAdding: .day, value: 21, to: date) ?? date.addingTimeInterval(21 * 24 * 60 * 60)
-        let fullSearchEnd = catalog.activeSemester.map {
-            max(calendar.dateInterval(of: .day, for: $0.endsOn)?.end ?? $0.endsOn, fallbackSearchEnd)
-        } ?? fallbackSearchEnd
-        let searchEnd = searchEnd(for: date, fullSearchEnd: fullSearchEnd, calendar: calendar, displayPolicy: displayPolicy)
-        let grace = TimeInterval(displayPolicy?.pointEventGraceMinutes ?? 0) * 60
-        let interval = DateInterval(start: date.addingTimeInterval(-grace), end: searchEnd)
+        let end = searchEnd(for: date, fullSearchEnd: fullSearchEnd(after: date, catalog: catalog, calendar: calendar),
+                            calendar: calendar, displayPolicy: displayPolicy)
+        return displayCandidates(from: date, to: end, catalog: catalog, calendar: calendar, surface: eventVisibilitySurface,
+                                 includeCompletedEvents: includeCompletedEvents, policy: displayPolicy,
+                                 includeCourses: includeCourses, includeEvents: includeEvents).first
+    }
 
+    private static func fullSearchEnd(after date: Date, catalog: CourseCatalog, calendar: Calendar) -> Date {
+        let fallbackSearchEnd = calendar.date(byAdding: .day, value: 21, to: date) ?? date.addingTimeInterval(21 * 24 * 60 * 60)
+        return catalog.activeSemester.map {
+            max($0.schoolCalendar(using: calendar).dateInterval(of: .day, for: $0.endsOn)?.end ?? $0.endsOn, fallbackSearchEnd)
+        } ?? fallbackSearchEnd
+    }
+
+    private static func displayCandidates(
+        from date: Date, to end: Date, catalog: CourseCatalog, calendar: Calendar, surface: EventVisibilitySurface,
+        includeCompletedEvents: Bool, policy: NextItemDisplayPolicy?, includeCourses: Bool, includeEvents: Bool
+    ) -> [ScheduledCourseInstance] {
+        let grace = TimeInterval(policy?.pointEventGraceMinutes ?? 0) * 60
+        let interval = DateInterval(start: date.addingTimeInterval(-grace), end: end)
         return instances(
             in: interval,
             catalog: catalog,
             calendar: calendar,
-            eventVisibilitySurface: eventVisibilitySurface,
+            eventVisibilitySurface: surface,
             includeCompletedEvents: includeCompletedEvents
         )
             .filter { item in
                 if case .event = item.source {
                     guard includeEvents else { return false }
-                    if displayPolicy?.onlyShowsToday == true, isPointEvent(item),
-                       !calendar.isDate(item.startDate, inSameDayAs: date) { return false }
+                    if policy?.onlyShowsToday == true, isPointEvent(item),
+                       item.startDate < calendar.startOfDay(for: date) { return false }
                 } else if !includeCourses { return false }
-                return displayDeadline(for: item, policy: displayPolicy) > date
+                return displayDeadline(for: item, policy: policy) > date
             }
-            .min { left, right in
-                if left.startDate == right.startDate {
-                    return left.course.name < right.course.name
+    }
+
+    public struct DisplayChange: Sendable {
+        public let date: Date
+        public let item: ScheduledCourseInstance?
+    }
+
+    /// Cover today and tomorrow in one pass, allowing for a delayed midnight refresh.
+    public static func widgetTimeline(
+        from now: Date, catalog: CourseCatalog, calendar: Calendar = .autoupdatingCurrent,
+        surface: EventVisibilitySurface, policy: NextItemDisplayPolicy,
+        includeCourses: Bool = true, includeEvents: Bool = true
+    ) -> (changes: [DisplayChange], refresh: Date) {
+        let midnight = calendar.dateInterval(of: .day, for: now)?.end ?? now.addingTimeInterval(86400)
+        let horizon = calendar.date(byAdding: .day, value: 1, to: midnight) ?? midnight
+        let end = policy.onlyShowsToday ? horizon : fullSearchEnd(after: now, catalog: catalog, calendar: calendar)
+        let items = displayCandidates(from: now, to: end, catalog: catalog, calendar: calendar, surface: surface,
+                                      includeCompletedEvents: false, policy: policy,
+                                      includeCourses: includeCourses, includeEvents: includeEvents)
+        var changes: [DisplayChange] = []
+        var cursor = now
+        var index = 0
+        let maximumEntries = 48
+        while cursor < horizon && changes.count < maximumEntries {
+            let dayEnd = cursor < midnight ? midnight : horizon
+            while index < items.count {
+                let item = items[index]
+                let expiredPoint = policy.onlyShowsToday && isPointEvent(item)
+                    && item.startDate < calendar.startOfDay(for: cursor)
+                if !expiredPoint && displayDeadline(for: item, policy: policy) > cursor { break }
+                index += 1
+            }
+            var next: ScheduledCourseInstance?
+            if index < items.count, !policy.onlyShowsToday || items[index].startDate < dayEnd {
+                next = items[index]
+            }
+            changes.append(DisplayChange(date: cursor, item: next))
+            var transition = policy.onlyShowsToday ? dayEnd : horizon
+            if let next {
+                transition = min(transition, displayDeadline(for: next, policy: policy))
+                if surface == .watch && next.startDate > cursor {
+                    transition = min(transition, next.startDate)
                 }
-                return left.startDate < right.startDate
             }
+            guard transition > cursor else { break }
+            cursor = transition
+        }
+        let refresh = changes.count == maximumEntries ? changes.last?.date ?? cursor : cursor
+        return (changes, min(refresh, midnight))
     }
 
     public static func remainingCoursesToday(
@@ -209,12 +290,6 @@ public enum CourseSchedule {
             eventVisibilitySurface: eventVisibilitySurface,
             includeCompletedEvents: includeCompletedEvents
         )
-            .sorted { left, right in
-                if left.startDate == right.startDate {
-                    return left.course.name < right.course.name
-                }
-                return left.startDate < right.startDate
-            }
     }
 
     public static func displayDeadline(
@@ -265,15 +340,15 @@ public enum CourseSchedule {
         var cursor = max(first, calendar.startOfDay(for: lookback))
         guard cursor <= last, cursor < interval.end else { return [] }
         let delta = (occurrence.weekday.rawValue - calendar.component(.weekday, from: cursor) + 7) % 7
-        guard let firstMatch = calendar.date(byAdding: .day, value: delta, to: cursor) else { return [] }
+        guard let firstMatch = calendar.date(byAdding: .day, value: delta, to: cursor),
+              var week = weekNumber(for: firstMatch, semester: semester, calendar: calendar) else { return [] }
         cursor = firstMatch
         var instances: [ScheduledCourseInstance] = []
 
         while cursor <= last && cursor < interval.end {
             let weekday = calendar.component(.weekday, from: cursor)
-            let weekNumber = weekNumber(for: cursor, semester: semester, calendar: calendar)
             if weekday == occurrence.weekday.rawValue,
-               weekNumber.map({ occursInWeek($0, occurrence: occurrence) }) == true {
+               occursInWeek(week, occurrence: occurrence) {
                 var components = calendar.dateComponents([.year, .month, .day], from: cursor)
                 components.hour = occurrence.startHour
                 components.minute = occurrence.startMinute
@@ -301,6 +376,7 @@ public enum CourseSchedule {
 
             guard let nextDay = calendar.date(byAdding: .day, value: 7, to: cursor) else { break }
             cursor = nextDay
+            week += 1
         }
 
         return instances
@@ -397,8 +473,7 @@ public enum CourseSchedule {
         in interval: DateInterval,
         calendar: Calendar
     ) -> ScheduledCourseInstance? {
-        let displayEndDate = event.effectiveEndDate > event.happensAt
-            ? event.effectiveEndDate : event.happensAt.addingTimeInterval(30 * 60)
+        let displayEndDate = event.displayEndDate
 
         guard displayEndDate > interval.start,
               event.happensAt < interval.end

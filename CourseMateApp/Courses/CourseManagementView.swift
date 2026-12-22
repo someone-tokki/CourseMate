@@ -56,7 +56,7 @@ struct CourseManagementView: View {
             }
             .sheet(isPresented: $isAddingSemester) {
                 SemesterEditorView(semester: nil) { semester in
-                    store.addSemester(title: semester.title, startsOn: semester.startsOn, endsOn: semester.endsOn, isActive: semester.isActive)
+                    store.addSemester(semester)
                 }
             }
             .sheet(isPresented: $isAddingReplacementClass) {
@@ -221,7 +221,7 @@ struct CourseManagementView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(selected.title)
                                     .font(.headline)
-                                Text(text.dateRange(selected.startsOn, selected.endsOn))
+                                Text(text.dateRange(selected.startsOn, selected.endsOn, zone: selected.schoolCalendar().timeZone))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -251,7 +251,7 @@ struct CourseManagementView: View {
             } else {
                 ForEach(store.coursesForSelectedSemester) { course in
                     NavigationLink(value: course.id) {
-                        CourseRow(course: course) { isVisible in
+                        CourseRow(course: course, zone: semester(for: course).schoolCalendar().timeZone) { isVisible in
                             store.toggleCourseVisibility(course, isVisible: isVisible)
                         }
                     }
@@ -303,6 +303,8 @@ struct CourseManagementView: View {
 @MainActor
 private struct CalendarDateMarkerManagementView: View {
     @EnvironmentObject private var appSettings: AppSettings
+    @EnvironmentObject private var store: CourseStore
+    private var calendar: Calendar { store.catalog.activeSemester?.schoolCalendar() ?? .autoupdatingCurrent }
     @State private var selectedDate = Date()
 
     let title: String
@@ -317,7 +319,7 @@ private struct CalendarDateMarkerManagementView: View {
     }
 
     private var selectedStartOfDay: Date {
-        Calendar.current.startOfDay(for: selectedDate)
+        calendar.startOfDay(for: selectedDate)
     }
 
     private var sortedMarkers: [CalendarDateMarker] {
@@ -326,7 +328,7 @@ private struct CalendarDateMarkerManagementView: View {
 
     private var alreadyExists: Bool {
         appSettings[keyPath: markersKeyPath].contains { marker in
-            Calendar.current.isDate(marker.date, inSameDayAs: selectedStartOfDay)
+            calendar.isDate(marker.date, inSameDayAs: selectedStartOfDay)
         }
     }
 
@@ -352,7 +354,7 @@ private struct CalendarDateMarkerManagementView: View {
                     ContentUnavailableView(emptyTitle, systemImage: systemImage, description: Text(emptyDescription))
                 } else {
                     ForEach(sortedMarkers) { marker in
-                        Label(text.longDate(marker.date), systemImage: systemImage)
+                        Label(text.longDate(marker.date, zone: calendar.timeZone), systemImage: systemImage)
                     }
                     .onDelete(perform: deleteMarkers)
                 }
@@ -361,6 +363,7 @@ private struct CalendarDateMarkerManagementView: View {
             }
         }
         .navigationTitle(title)
+        .environment(\.timeZone, calendar.timeZone)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !sortedMarkers.isEmpty {
@@ -387,6 +390,8 @@ private struct CalendarDateMarkerManagementView: View {
 @MainActor
 private struct ExamWeekManagementView: View {
     @EnvironmentObject private var appSettings: AppSettings
+    @EnvironmentObject private var store: CourseStore
+    private var calendar: Calendar { store.catalog.activeSemester?.schoolCalendar() ?? .autoupdatingCurrent }
     @State private var title = ""
     @State private var startsOn = Date()
     @State private var endsOn = Calendar.current.date(byAdding: .day, value: 6, to: Date()) ?? Date()
@@ -397,16 +402,16 @@ private struct ExamWeekManagementView: View {
     }
 
     private var normalizedStartsOn: Date {
-        Calendar.current.startOfDay(for: min(startsOn, endsOn))
+        calendar.startOfDay(for: min(startsOn, endsOn))
     }
 
     private var normalizedEndsOn: Date {
-        Calendar.current.startOfDay(for: max(startsOn, endsOn))
+        calendar.startOfDay(for: max(startsOn, endsOn))
     }
 
     private var sortedExamWeeks: [ExamWeekRange] {
         appSettings.examWeeks.sorted {
-            if Calendar.current.isDate($0.startsOn, inSameDayAs: $1.startsOn) {
+            if calendar.isDate($0.startsOn, inSameDayAs: $1.startsOn) {
                 return $0.endsOn < $1.endsOn
             }
             return $0.startsOn < $1.startsOn
@@ -427,17 +432,17 @@ private struct ExamWeekManagementView: View {
 
     private var exactDuplicateExists: Bool {
         appSettings.examWeeks.contains { week in
-            Calendar.current.isDate(week.startsOn, inSameDayAs: normalizedStartsOn)
-                && Calendar.current.isDate(week.endsOn, inSameDayAs: normalizedEndsOn)
+            calendar.isDate(week.startsOn, inSameDayAs: normalizedStartsOn)
+                && calendar.isDate(week.endsOn, inSameDayAs: normalizedEndsOn)
         }
     }
 
     private var overlappingWeek: ExamWeekRange? {
         appSettings.examWeeks.first { week in
-            normalizedStartsOn <= Calendar.current.startOfDay(for: week.endsOn)
-                && normalizedEndsOn >= Calendar.current.startOfDay(for: week.startsOn)
-                && !(Calendar.current.isDate(week.startsOn, inSameDayAs: normalizedStartsOn)
-                     && Calendar.current.isDate(week.endsOn, inSameDayAs: normalizedEndsOn))
+            normalizedStartsOn <= calendar.startOfDay(for: week.endsOn)
+                && normalizedEndsOn >= calendar.startOfDay(for: week.startsOn)
+                && !(calendar.isDate(week.startsOn, inSameDayAs: normalizedStartsOn)
+                     && calendar.isDate(week.endsOn, inSameDayAs: normalizedEndsOn))
         }
     }
 
@@ -481,6 +486,7 @@ private struct ExamWeekManagementView: View {
             }
         }
         .navigationTitle(text.localized("考试周", "Exam Weeks"))
+        .environment(\.timeZone, calendar.timeZone)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !sortedExamWeeks.isEmpty {
@@ -505,7 +511,7 @@ private struct ExamWeekManagementView: View {
             Label {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(displayTitle(for: week, fallbackIndex: fallbackIndex))
-                    Text("\(text.shortDate(week.startsOn)) - \(text.shortDate(week.endsOn))")
+                    Text(text.dateRange(week.startsOn, week.endsOn, zone: calendar.timeZone))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -540,8 +546,8 @@ private struct ExamWeekManagementView: View {
         )
         title = ""
         showsCourses = true
-        startsOn = Calendar.current.date(byAdding: .day, value: 1, to: normalizedEndsOn) ?? Date()
-        endsOn = Calendar.current.date(byAdding: .day, value: 7, to: startsOn) ?? startsOn
+        startsOn = calendar.date(byAdding: .day, value: 1, to: normalizedEndsOn) ?? Date()
+        endsOn = calendar.date(byAdding: .day, value: 7, to: startsOn) ?? startsOn
     }
 
     private func deleteExamWeeks(_ offsets: IndexSet) {
@@ -564,6 +570,7 @@ private struct ExamWeekManagementView: View {
 private struct CourseRow: View {
     @EnvironmentObject private var appSettings: AppSettings
     let course: Course
+    let zone: TimeZone
     let onVisibilityChanged: (Bool) -> Void
     var body: some View {
         HStack(spacing: 12) {
@@ -603,7 +610,7 @@ private struct CourseRow: View {
 
     private var durationText: String? {
         guard let startsOn = course.startsOn, let endsOn = course.endsOn else { return nil }
-        return appSettings.text.dateRange(startsOn, endsOn)
+        return appSettings.text.dateRange(startsOn, endsOn, zone: zone)
     }
 
     private var locationSummary: String {
@@ -732,6 +739,9 @@ struct ReplacementClassEditorView: View {
             }
 
             Section(text.coursesSection) {
+                if let zone = semester?.timeZoneIdentifier, zone != TimeZone.current.identifier {
+                    LabeledContent(text.localized("学校时区", "School Time Zone"), value: zone)
+                }
                 Picker(text.coursePickerTitle, selection: $draft.courseID) {
                     ForEach(courses) { course in
                         Text(course.name).tag(course.id)
@@ -747,6 +757,7 @@ struct ReplacementClassEditorView: View {
             if draft.kind == .extra {
                 Section {
                     DatePicker(text.classTimePickerTitle, selection: $draft.startsAt, displayedComponents: [.date, .hourAndMinute])
+                        .environment(\.timeZone, semester?.schoolCalendar().timeZone ?? .autoupdatingCurrent)
 
                     Stepper(value: $draft.durationMinutes, in: 30...240, step: 15) {
                         Text(text.durationMinutes(draft.durationMinutes))
@@ -910,7 +921,8 @@ private struct CancellationDateCalendar: View {
         self.occurrence = occurrence
         self.course = course
         self.semester = semester
-        _displayedMonth = State(initialValue: Self.monthStart(for: selection.wrappedValue))
+        _displayedMonth = State(initialValue: Self.monthStart(for: selection.wrappedValue,
+                                                              calendar: semester?.schoolCalendar() ?? .current))
     }
 
     var body: some View {
@@ -927,7 +939,7 @@ private struct CancellationDateCalendar: View {
 
                 Spacer()
 
-                Text(appSettings.text.monthTitle(displayedMonth))
+                Text(appSettings.text.monthTitle(displayedMonth, zone: calendar.timeZone))
                     .font(.headline)
 
                 Spacer()
@@ -969,8 +981,8 @@ private struct CancellationDateCalendar: View {
         .padding(.vertical, 4)
         .onAppear(perform: alignSelection)
         .onChange(of: selection) { _, newValue in
-            if !Calendar.current.isDate(newValue, equalTo: displayedMonth, toGranularity: .month) {
-                displayedMonth = Self.monthStart(for: newValue)
+            if !calendar.isDate(newValue, equalTo: displayedMonth, toGranularity: .month) {
+                displayedMonth = Self.monthStart(for: newValue, calendar: calendar)
             }
         }
         .onChange(of: occurrence.id) { _, _ in
@@ -979,7 +991,7 @@ private struct CancellationDateCalendar: View {
     }
 
     private var calendar: Calendar {
-        var calendar = Calendar.current
+        var calendar = semester?.schoolCalendar() ?? .current
         calendar.firstWeekday = Weekday.monday.rawValue
         return calendar
     }
@@ -1004,7 +1016,7 @@ private struct CancellationDateCalendar: View {
         return Button {
             selection = date
         } label: {
-            Text(date, format: .dateTime.day())
+            Text("\(calendar.component(.day, from: date))")
                 .font(.subheadline.weight(isSelected ? .bold : .regular))
                 .foregroundStyle(foregroundStyle(isEnabled: isEnabled, isSelected: isSelected))
                 .frame(maxWidth: .infinity)
@@ -1018,7 +1030,7 @@ private struct CancellationDateCalendar: View {
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
-        .accessibilityLabel(appSettings.text.longDate(date))
+        .accessibilityLabel(appSettings.text.longDate(date, zone: calendar.timeZone))
     }
 
     private func foregroundStyle(isEnabled: Bool, isSelected: Bool) -> Color {
@@ -1138,7 +1150,8 @@ private struct ReplacementClassDraft: Codable, Equatable {
         case .cancellation:
             guard let occurrence = selectedCourse.occurrences.first(where: { $0.id == occurrenceID }),
                   startsAt.isClassDate(for: occurrence, course: selectedCourse, semester: semester),
-                  let cancellationStart = startsAt.withTime(hour: occurrence.startHour, minute: occurrence.startMinute)
+                  let cancellationStart = startsAt.withTime(hour: occurrence.startHour, minute: occurrence.startMinute,
+                                                            calendar: semester?.schoolCalendar() ?? .current)
             else { return nil }
 
             return ReplacementClass(
@@ -1151,187 +1164,6 @@ private struct ReplacementClassDraft: Codable, Equatable {
                 durationMinutes: occurrence.durationMinutes
             )
         }
-    }
-}
-
-struct SemesterEditorView: View {
-    @EnvironmentObject private var store: CourseStore
-    @EnvironmentObject private var appSettings: AppSettings
-    @Environment(\.dismiss) private var dismiss
-    @State private var draft: SemesterDraft
-    @State private var originalDraft: SemesterDraft
-    @State private var isConfirmingDelete = false
-    @State private var isConfirmingDiscard = false
-
-    let onSave: (Semester) -> Void
-    let onDelete: (() -> Void)?
-    let isPresentedModally: Bool
-    private let draftPersistenceKey: String
-
-    init(
-        semester: Semester?,
-        isPresentedModally: Bool = true,
-        onSave: @escaping (Semester) -> Void,
-        onDelete: (() -> Void)? = nil
-    ) {
-        let draftPersistenceKey = Self.persistenceKey(semester: semester)
-        let baseDraft = SemesterDraft(semester: semester)
-        let initialDraft = DraftPersistence.load(SemesterDraft.self, for: draftPersistenceKey) ?? baseDraft
-        _draft = State(initialValue: initialDraft)
-        _originalDraft = State(initialValue: baseDraft)
-        self.draftPersistenceKey = draftPersistenceKey
-        self.isPresentedModally = isPresentedModally
-        self.onSave = onSave
-        self.onDelete = onDelete
-    }
-
-    private var text: AppText {
-        appSettings.text
-    }
-
-    var body: some View {
-        if isPresentedModally {
-            NavigationStack {
-                editorContent
-            }
-        } else {
-            editorContent
-        }
-    }
-
-    private var editorContent: some View {
-        Form {
-            Section(text.semesterInfoSection) {
-                TextField(text.semesterNamePlaceholder, text: $draft.title)
-                DatePicker(text.startDateTitle, selection: $draft.startsOn, displayedComponents: .date)
-                DatePicker(text.endDateTitle, selection: $draft.endsOn, displayedComponents: .date)
-            }
-
-            Section(text.semesterScheduleSection) {
-                if draft.wasActive {
-                    Label(text.shownInScheduleLabel, systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                } else {
-                    Toggle(text.activeSemesterToggle, isOn: $draft.isActive)
-                }
-            }
-
-            if !draft.isNewSemester, onDelete != nil {
-                Section {
-                    Button(role: .destructive) {
-                        isConfirmingDelete = true
-                    } label: {
-                        Label(text.deleteSemesterLabel, systemImage: "trash")
-                    }
-                }
-            }
-        }
-        .navigationTitle(draft.isNewSemester ? text.newSemesterTitle : text.editSemesterTitle)
-        .interactiveDismissDisabled(hasUnsavedChanges)
-        .alert(text.localized("未能保存学期，请检查存储空间和共享组。", "Could not save. Check available space and App Group access."),
-               isPresented: $store.saveFailed) { Button(text.doneButton) {} }
-        .alert(text.deleteSemesterAlertTitle, isPresented: $isConfirmingDelete) {
-            Button(text.deleteButton, role: .destructive) {
-                onDelete?()
-                guard !store.saveFailed else { return }
-                DraftPersistence.clear(draftPersistenceKey)
-                dismiss()
-            }
-            Button(text.cancelButton, role: .cancel) {}
-        } message: {
-            Text(store.semesterRemovalMessage(draft.id, text: text))
-        }
-        .alert(text.discardChangesAlertTitle, isPresented: $isConfirmingDiscard) {
-            Button(text.discardChangesButton, role: .destructive) {
-                DraftPersistence.clear(draftPersistenceKey)
-                dismiss()
-            }
-            Button(text.cancelButton, role: .cancel) {}
-        } message: {
-            Text(text.discardChangesMessage)
-        }
-        .toolbar {
-            if isPresentedModally {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(text.cancelButton) {
-                        dismissRespectingChanges()
-                    }
-                }
-            }
-
-            ToolbarItem(placement: .confirmationAction) {
-                Button(text.saveButton) {
-                    onSave(draft.makeSemester(defaultTitle: text.newSemesterTitle))
-                    guard !store.saveFailed else { return }
-                    originalDraft = draft
-                    DraftPersistence.clear(draftPersistenceKey)
-                    dismiss()
-                }
-                .disabled(!draft.canSave)
-            }
-        }
-        .onChange(of: draft) { _, newValue in
-            DraftPersistence.save(newValue, for: draftPersistenceKey)
-        }
-    }
-
-    private var hasUnsavedChanges: Bool {
-        draft != originalDraft
-    }
-
-    private func dismissRespectingChanges() {
-        if hasUnsavedChanges {
-            isConfirmingDiscard = true
-        } else {
-            DraftPersistence.clear(draftPersistenceKey)
-            dismiss()
-        }
-    }
-
-    private static func persistenceKey(semester: Semester?) -> String {
-        if let semester {
-            return "semester.\(semester.id.uuidString)"
-        }
-        return "semester.new"
-    }
-}
-
-private struct SemesterDraft: Codable, Equatable {
-    var id: Semester.ID
-    var title: String
-    var startsOn: Date
-    var endsOn: Date
-    var isActive: Bool
-    var wasActive: Bool
-    var isNewSemester: Bool
-
-    init(semester: Semester?) {
-        self.id = semester?.id ?? UUID()
-        self.title = semester?.title ?? ""
-        self.startsOn = semester?.startsOn ?? Date()
-        self.endsOn = semester?.endsOn ?? Calendar.current.date(byAdding: .month, value: 4, to: Date()) ?? Date()
-        self.isActive = semester?.isActive ?? false
-        self.wasActive = semester?.isActive ?? false
-        self.isNewSemester = semester == nil
-    }
-
-    var canSave: Bool {
-        Calendar.current.compare(startsOn, to: endsOn, toGranularity: .day) != .orderedDescending
-    }
-
-    func displayTitle(defaultTitle: String) -> String {
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmedTitle.isEmpty ? defaultTitle : trimmedTitle
-    }
-
-    func makeSemester(defaultTitle: String) -> Semester {
-        Semester(
-            id: id,
-            title: displayTitle(defaultTitle: defaultTitle),
-            startsOn: startsOn,
-            endsOn: endsOn,
-            isActive: isActive || wasActive
-        )
     }
 }
 
@@ -1351,9 +1183,7 @@ private extension Course {
 }
 
 private extension Date {
-    func withTime(hour: Int, minute: Int) -> Date? {
-        var calendar = Calendar.current
-        calendar.timeZone = .current
+    func withTime(hour: Int, minute: Int, calendar: Calendar) -> Date? {
         var components = calendar.dateComponents([.year, .month, .day], from: self)
         components.hour = hour
         components.minute = minute
@@ -1361,6 +1191,7 @@ private extension Date {
     }
 
     func isInsideScheduleWindow(for course: Course, semester: Semester?) -> Bool {
+        let calendar = semester?.schoolCalendar() ?? .current
         let lowerBound = [semester?.startsOn, course.startsOn]
             .compactMap { $0 }
             .max()
@@ -1368,16 +1199,17 @@ private extension Date {
             .compactMap { $0 }
             .min()
 
-        if let lowerBound, Calendar.current.compare(self, to: lowerBound, toGranularity: .day) == .orderedAscending {
+        if let lowerBound, calendar.compare(self, to: lowerBound, toGranularity: .day) == .orderedAscending {
             return false
         }
-        if let upperBound, Calendar.current.compare(self, to: upperBound, toGranularity: .day) == .orderedDescending {
+        if let upperBound, calendar.compare(self, to: upperBound, toGranularity: .day) == .orderedDescending {
             return false
         }
         return true
     }
 
     func nextScheduleDate(for course: Course, semester: Semester?) -> Date? {
+        let calendar = semester?.schoolCalendar() ?? .current
         let lowerBound = [semester?.startsOn, course.startsOn]
             .compactMap { $0 }
             .max()
@@ -1386,17 +1218,16 @@ private extension Date {
             .min()
 
         let candidate = lowerBound.map { max(self, $0) } ?? self
-        if let upperBound, Calendar.current.compare(candidate, to: upperBound, toGranularity: .day) == .orderedDescending {
+        if let upperBound, calendar.compare(candidate, to: upperBound, toGranularity: .day) == .orderedDescending {
             return nil
         }
         return candidate
     }
 
     func isClassDate(for occurrence: CourseOccurrence, course: Course?, semester: Semester?) -> Bool {
-        var calendar = Calendar.current
-        calendar.firstWeekday = Weekday.monday.rawValue
+        let calendar = semester?.schoolCalendar() ?? .current
         guard calendar.component(.weekday, from: self) == occurrence.weekday.rawValue,
-              let classStart = withTime(hour: occurrence.startHour, minute: occurrence.startMinute)
+              let classStart = withTime(hour: occurrence.startHour, minute: occurrence.startMinute, calendar: calendar)
         else { return false }
 
         if let course, !classStart.isInsideScheduleWindow(for: course, semester: semester) { return false }
@@ -1412,8 +1243,7 @@ private extension Date {
     }
 
     func nextClassDate(for occurrence: CourseOccurrence, course: Course?, semester: Semester?) -> Date? {
-        var calendar = Calendar.current
-        calendar.firstWeekday = Weekday.monday.rawValue
+        let calendar = semester?.schoolCalendar() ?? .current
 
         let effectiveStart = [semester?.startsOn, course?.startsOn]
             .compactMap { $0 }

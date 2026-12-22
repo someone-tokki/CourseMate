@@ -56,7 +56,7 @@ public enum CourseImportParser {
 
     public static func parse(_ csv: String, semester: Semester, existing: [Course] = []) -> CourseImportPreview {
         var issues: [CourseImportIssue] = []
-        let rows: [[String]]
+        let rows: [CSVRow]
 
         do {
             rows = try parseCSVRows(csv.hasPrefix("\u{FEFF}") ? String(csv.dropFirst()) : csv)
@@ -64,7 +64,7 @@ public enum CourseImportParser {
             return CourseImportPreview(
                 courses: [],
                 issues: [
-                    CourseImportIssue(line: nil, severity: .error, message: "CSV 格式无法解析：\(error.localizedDescription)")
+                    CourseImportIssue(line: error.line, severity: .error, message: "存在未闭合的引号。")
                 ]
             )
         }
@@ -78,25 +78,24 @@ public enum CourseImportParser {
             )
         }
 
-        if header.map(normalizedHeaderValue) != expectedHeader {
+        if header.fields.map(normalizedHeaderValue) != expectedHeader {
             issues.append(
                 CourseImportIssue(
-                    line: 1,
+                    line: header.line,
                     severity: .error,
                     message: "CSV 表头不符合课程导入格式。请使用复制的 Prompt 重新生成。"
                 )
             )
         }
 
-        var groups: [String: CourseImportCourseDraft] = [:]
-        var groupOrder: [String] = []
+        enum GroupKey: Hashable {
+            case explicit(String)
+            case inferred(name: String, instructor: String?)
+        }
+        var groups: [GroupKey: CourseImportCourseDraft] = [:]
+        var groupOrder: [GroupKey] = []
 
-        for (rowIndex, row) in rows.dropFirst().enumerated() {
-            let lineNumber = rowIndex + 2
-            guard !row.allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
-                continue
-            }
-
+        for (lineNumber, row) in rows.dropFirst() {
             guard row.count == expectedHeader.count else {
                 issues.append(
                     CourseImportIssue(
@@ -167,10 +166,10 @@ public enum CourseImportParser {
                 endPeriod: record.endPeriod
             )
 
-            let key = record.courseKey ?? normalizedCourseKey(courseName)
+            let key = record.courseKey.map(GroupKey.explicit)
+                ?? .inferred(name: courseName, instructor: record.instructor)
             if groups[key] == nil {
                 groups[key] = CourseImportCourseDraft(
-                    key: key,
                     name: courseName,
                     instructor: record.instructor ?? "",
                     occurrences: []
@@ -229,12 +228,26 @@ public enum CourseImportParser {
         return CourseImportPreview(courses: courses, issues: issues)
     }
 
-    private static func parseCSVRows(_ csv: String) throws -> [[String]] {
-        var rows: [[String]] = []
+    private typealias CSVRow = (line: Int, fields: [String])
+    private struct UnclosedQuote: Error { let line: Int }
+
+    private static func parseCSVRows(_ csv: String) throws(UnclosedQuote) -> [CSVRow] {
+        var rows: [CSVRow] = []
         var row: [String] = []
         var field = ""
         var isInsideQuotes = false
         var index = csv.startIndex
+        var line = 1
+        var rowStart = line
+
+        func finishRow() {
+            row.append(field)
+            if row.contains(where: { !normalizedHeaderValue($0).isEmpty }) {
+                rows.append((rowStart, row))
+            }
+            row = []
+            field = ""
+        }
 
         while index < csv.endIndex {
             let character = csv[index]
@@ -250,18 +263,14 @@ public enum CourseImportParser {
             } else if character == ",", !isInsideQuotes {
                 row.append(field)
                 field = ""
-            } else if character.isNewline, !isInsideQuotes {
-                row.append(field)
-                field = ""
-                if !row.allSatisfy({ $0.isEmpty }) {
-                    rows.append(row)
-                }
-                row = []
-
-                let next = csv.index(after: index)
-                if character == "\r", next < csv.endIndex, csv[next] == "\n" {
-                    index = csv.index(after: next)
-                    continue
+            } else if character.isNewline {
+                // Swift treats CRLF as one Character, including inside a quoted field.
+                line += 1
+                if isInsideQuotes {
+                    field.append(character)
+                } else {
+                    finishRow()
+                    rowStart = line
                 }
             } else {
                 field.append(character)
@@ -271,14 +280,10 @@ public enum CourseImportParser {
         }
 
         if isInsideQuotes {
-            throw CourseImportParseError.unclosedQuote
+            throw UnclosedQuote(line: rowStart)
         }
 
-        row.append(field)
-        if !row.allSatisfy({ $0.isEmpty }) {
-            rows.append(row)
-        }
-
+        finishRow()
         return rows
     }
 
@@ -290,20 +295,6 @@ public enum CourseImportParser {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != missingPlaceholder else { return nil }
         return trimmed
-    }
-
-    private static func normalizedCourseKey(_ courseName: String) -> String {
-        let lowered = courseName.lowercased()
-        let allowed = lowered.unicodeScalars.map { scalar -> Character in
-            if CharacterSet.alphanumerics.contains(scalar) {
-                return Character(scalar)
-            }
-            return "_"
-        }
-        let compacted = String(allowed)
-            .split(separator: "_")
-            .joined(separator: "_")
-        return compacted.isEmpty ? UUID().uuidString : compacted
     }
 
     public static func parseWeekNumbers(_ text: String?) -> [Int] {
@@ -350,7 +341,6 @@ extension Course {
 }
 
 private struct CourseImportCourseDraft {
-    var key: String
     var name: String
     var instructor: String
     var occurrences: [CourseOccurrence]
@@ -412,17 +402,6 @@ private struct CourseImportTime {
         else { return nil }
         self.hour = hour
         self.minute = minute
-    }
-}
-
-private enum CourseImportParseError: LocalizedError {
-    case unclosedQuote
-
-    var errorDescription: String? {
-        switch self {
-        case .unclosedQuote:
-            "存在未闭合的引号。"
-        }
     }
 }
 

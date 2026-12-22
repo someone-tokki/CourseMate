@@ -1,11 +1,14 @@
+import BackgroundTasks
 import Foundation
 import SharedCourseKit
+import UIKit
 @preconcurrency import UserNotifications
 
 @MainActor
 final class NotificationScheduler: ObservableObject {
     @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
     @Published private(set) var pendingReminderCount = 0
+    @Published private(set) var lastPendingReminderDate: Date?
     @Published private(set) var lastScheduleDate: Date?
     @Published private(set) var lastErrorMessage: String?
 
@@ -14,7 +17,8 @@ final class NotificationScheduler: ObservableObject {
     private let center = UNUserNotificationCenter.current()
     private let reminderIdentifierPrefix = "coursemate-reminder."
     private let scheduleHorizonDays = 60
-    private let maximumPendingReminders = 60
+    static let maximumPendingReminders = 60
+    static let refreshIdentifier = (Bundle.main.bundleIdentifier ?? "CourseMate") + ".reminders"
 
     var canScheduleNotifications: Bool {
         authorizationStatus == .authorized
@@ -25,7 +29,23 @@ final class NotificationScheduler: ObservableObject {
     func refreshStatus() async {
         let settings = await center.notificationSettings()
         authorizationStatus = settings.authorizationStatus
-        await refreshPendingCount()
+        _ = await scheduledReminders()
+    }
+
+    func refreshInBackground(store: CourseStore) async {
+        guard store.state == .ready, UIApplication.shared.isProtectedDataAvailable else {
+            // Leave the last good reminders untouched until the user's data is available.
+            requestBackgroundRefresh()
+            return
+        }
+        await reschedule(catalog: store.catalog, settings: AppSettings())
+    }
+
+    private func requestBackgroundRefresh() {
+        let request = BGAppRefreshTaskRequest(identifier: Self.refreshIdentifier)
+        request.earliestBeginDate = Date().addingTimeInterval(8 * 60 * 60)
+        // iOS may disable or delay refresh. Foreground replenishment works independently.
+        try? BGTaskScheduler.shared.submit(request)
     }
 
     func requestAuthorization(store: CourseStore, settings appSettings: AppSettings) async {
@@ -50,18 +70,32 @@ final class NotificationScheduler: ObservableObject {
     }
 
     private func apply(_ catalog: CourseCatalog, settings: NotificationSchedulingSettings) async {
-        await refreshStatus()
+        authorizationStatus = await center.notificationSettings().authorizationStatus
+        let existing = await scheduledReminders()
         guard pending == nil else { return }
-        await removeScheduledCourseMateReminders()
         lastErrorMessage = nil
         guard settings.notificationsEnabled, settings.reminderScope != .none, canScheduleNotifications else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshIdentifier)
+            center.removePendingNotificationRequests(withIdentifiers: existing.map(\.identifier))
             pendingReminderCount = 0
+            lastPendingReminderDate = nil
             return
         }
 
-        let requests = reminderRequests(catalog: catalog, settings: settings)
-        for request in requests.prefix(maximumPendingReminders) {
+        if (settings.includesCourses && !catalog.courses.isEmpty) || (settings.includesEvents && !catalog.events.isEmpty) {
+            requestBackgroundRefresh()
+        } else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshIdentifier)
+        }
+        let requests = reminderRequests(catalog: catalog, settings: settings).prefix(Self.maximumPendingReminders)
+        let prior = Dictionary(uniqueKeysWithValues: existing.map { ($0.identifier, $0) })
+        let obsolete = Set(prior.keys).subtracting(requests.map(\.identifier))
+        center.removePendingNotificationRequests(withIdentifiers: Array(obsolete))
+        // Reuse matching identifiers. An interrupted refresh must not clear the whole queue.
+        for request in requests {
             guard pending == nil else { return }
+            if let old = prior[request.identifier], old.trigger == request.trigger,
+               old.content == request.content { continue }
             do {
                 try await center.add(request)
             } catch {
@@ -70,20 +104,14 @@ final class NotificationScheduler: ObservableObject {
         }
 
         lastScheduleDate = Date()
-        await refreshPendingCount()
+        _ = await scheduledReminders()
     }
 
-    private func refreshPendingCount() async {
-        let requests = await center.pendingNotificationRequests()
-        pendingReminderCount = requests.filter { $0.identifier.hasPrefix(reminderIdentifierPrefix) }.count
-    }
-
-    private func removeScheduledCourseMateReminders() async {
-        let requests = await center.pendingNotificationRequests()
-        let identifiers = requests
-            .map(\.identifier)
-            .filter { $0.hasPrefix(reminderIdentifierPrefix) }
-        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+    private func scheduledReminders() async -> [UNNotificationRequest] {
+        let requests = await center.pendingNotificationRequests().filter { $0.identifier.hasPrefix(reminderIdentifierPrefix) }
+        pendingReminderCount = requests.count
+        lastPendingReminderDate = requests.compactMap(\.nextTriggerDate).max()
+        return requests
     }
 
     private func reminderRequests(
@@ -92,10 +120,11 @@ final class NotificationScheduler: ObservableObject {
     ) -> [UNNotificationRequest] {
         let courseReminders = courseReminderRequests(catalog: catalog, settings: settings)
         let eventReminders = eventReminderRequests(catalog: catalog, settings: settings)
+        // Resolve each system trigger once. Equal-time entries get a stable order at the limit.
         return (courseReminders + eventReminders)
-            .sorted { left, right in
-                (left.nextTriggerDate ?? .distantFuture) < (right.nextTriggerDate ?? .distantFuture)
-            }
+            .compactMap { request in request.nextTriggerDate.map { (date: $0, request: request) } }
+            .sorted { ($0.date, $0.request.identifier) < ($1.date, $1.request.identifier) }
+            .map(\.request)
     }
 
     private func courseReminderRequests(
@@ -117,8 +146,8 @@ final class NotificationScheduler: ObservableObject {
                 guard fireDate > now, !settings.isInQuietHours(fireDate, calendar: calendar) else { return nil }
 
                 let content = UNMutableNotificationContent()
-                content.title = "即将上课"
-                content.body = courseReminderBody(for: instance)
+                content.title = settings.language.localized("即将上课", "Class Starting Soon")
+                content.body = courseReminderBody(for: instance, language: settings.language)
                 content.sound = .default
                 content.categoryIdentifier = "course"
 
@@ -157,8 +186,8 @@ final class NotificationScheduler: ObservableObject {
                 }
 
                 let content = UNMutableNotificationContent()
-                content.title = "事件提醒"
-                content.body = eventReminderBody(for: event, linkedCourse: linkedCourse)
+                content.title = settings.language.localized("事件提醒", "Event Reminder")
+                content.body = eventReminderBody(for: event, linkedCourse: linkedCourse, language: settings.language)
                 content.sound = .default
                 content.categoryIdentifier = "event"
 
@@ -177,31 +206,29 @@ final class NotificationScheduler: ObservableObject {
         content: UNNotificationContent,
         calendar: Calendar
     ) -> UNNotificationRequest? {
-        let components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: fireDate)
+        // Preserve the absolute trigger time when the device moves between time zones.
+        let components = calendar.dateComponents([.timeZone, .year, .month, .day, .hour, .minute], from: fireDate)
         guard calendar.date(from: components).map({ $0 > Date() }) == true else { return nil }
         let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
         return UNNotificationRequest(identifier: "\(reminderIdentifierPrefix)\(id)", content: content, trigger: trigger)
     }
 
-    private func courseReminderBody(for instance: ScheduledCourseInstance) -> String {
-        let startTime = instance.startDate.formatted(date: .omitted, time: .shortened)
+    private func courseReminderBody(for instance: ScheduledCourseInstance, language: AppLanguage) -> String {
+        let startTime = instance.startDate.formatted(.dateTime.hour().minute().locale(language.locale))
         let location = instance.course.location.trimmingCharacters(in: .whitespacesAndNewlines)
-        if location.isEmpty {
-            return "\(instance.course.name) \(startTime) 开始"
-        }
-        return "\(instance.course.name) \(startTime) 开始，地点：\(location)"
+        let start = language.localized("\(instance.course.name) \(startTime) 开始", "\(instance.course.name) starts at \(startTime)")
+        return location.isEmpty ? start : "\(start) · \(location)"
     }
 
-    private func eventReminderBody(for event: CourseEvent, linkedCourse: Course?) -> String {
-        let dueTime = event.effectiveEndDate.formatted(date: .abbreviated, time: .shortened)
-        if let linkedCourse {
-            return "\(event.title) · \(linkedCourse.name) · 截止：\(dueTime)"
-        }
-        return "\(event.title) 截止：\(dueTime)"
+    private func eventReminderBody(for event: CourseEvent, linkedCourse: Course?, language: AppLanguage) -> String {
+        let dueTime = event.effectiveEndDate.formatted(.dateTime.month().day().hour().minute().locale(language.locale))
+        let due = language.localized("\(dueTime) 截止", "Due \(dueTime)")
+        return [event.title, linkedCourse?.name, due].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
 private struct NotificationSchedulingSettings {
+    let language: AppLanguage
     let notificationsEnabled: Bool
     let reminderScope: NotificationReminderScope
     let courseReminderMinutes: Int
@@ -213,6 +240,7 @@ private struct NotificationSchedulingSettings {
 
     @MainActor
     init(appSettings: AppSettings) {
+        language = appSettings.language
         notificationsEnabled = appSettings.notificationsEnabled
         reminderScope = appSettings.notificationReminderScope
         courseReminderMinutes = appSettings.courseReminderMinutes

@@ -143,11 +143,11 @@ struct ScheduleWeekView: View {
                    let first = weekDays.first, let last = weekDays.last,
                    first > semester.endsOn || last < calendar.startOfDay(for: semester.startsOn) {
                     Button {
-                        let start = calendar.startOfDay(for: semester.startsOn)
+                        let start = semester.schoolCalendar(using: calendar).startOfDay(for: semester.startsOn)
                         let next = CourseSchedule.nextCourse(after: start, catalog: store.catalog, calendar: calendar, includeEvents: false)
                         selectWeek(containing: next?.startDate ?? start)
                     } label: {
-                        Label(text.localized("查看学期课程", "Go to semester") + " · " + text.dateRange(semester.startsOn, semester.endsOn), systemImage: "calendar")
+                        Label(text.localized("查看学期课程", "Go to semester") + " · " + text.dateRange(semester.startsOn, semester.endsOn, zone: semester.schoolCalendar().timeZone), systemImage: "calendar")
                             .font(.footnote).frame(minHeight: 44)
                     }
                 }
@@ -568,7 +568,10 @@ struct ScheduleWeekView: View {
     }
 
     private func calendarIndicators(on date: Date) -> [TimetableCalendarIndicator] {
-        let day = calendar.startOfDay(for: date)
+        // Match the date printed on this column against school calendar dates.
+        let components = calendar.dateComponents([.year, .month, .day], from: date)
+        let calendar = store.catalog.activeSemester?.schoolCalendar(using: self.calendar) ?? self.calendar
+        guard let day = calendar.date(from: components) else { return [] }
         var indicators: [TimetableCalendarIndicator] = []
 
         if appSettings.holidayDates.contains(where: { calendar.isDate($0.date, inSameDayAs: day) }) {
@@ -609,6 +612,7 @@ struct ScheduleWeekView: View {
     }
 
     private func contains(_ date: Date, in examWeek: ExamWeekRange) -> Bool {
+        let calendar = store.catalog.activeSemester?.schoolCalendar(using: self.calendar) ?? self.calendar
         let day = calendar.startOfDay(for: date)
         let start = calendar.startOfDay(for: min(examWeek.startsOn, examWeek.endsOn))
         let end = calendar.startOfDay(for: max(examWeek.startsOn, examWeek.endsOn))

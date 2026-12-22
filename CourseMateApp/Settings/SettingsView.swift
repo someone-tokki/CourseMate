@@ -12,6 +12,7 @@ struct SettingsView: View {
     @EnvironmentObject private var notificationScheduler: NotificationScheduler
     @EnvironmentObject private var systemCalendarSyncController: SystemCalendarSyncController
     @State private var isConfirmingReset = false
+    @State private var isConfirmingCalendarCleanup = false
 
     private var text: AppText {
         appSettings.text
@@ -67,6 +68,10 @@ struct SettingsView: View {
                 Button(text.cancelButton, role: .cancel) {}
             } message: {
                 Text(text.localized("课程、学期和事件数据会保留，只恢复设置默认值。", "Courses, semesters, and events stay untouched. Only settings return to defaults."))
+            }
+            .onChange(of: appSettings.language) { _, _ in
+                reloadWidgets()
+                store.syncToWatch()
             }
             .onChange(of: appSettings.widgetShowsNextCourse) { _, _ in reloadWidgets() }
             .onChange(of: appSettings.widgetShowsNextEvent) { _, _ in reloadWidgets() }
@@ -271,6 +276,10 @@ struct SettingsView: View {
             LabeledContent(text.localized("已计划提醒", "Scheduled Reminders")) {
                 Text("\(notificationScheduler.pendingReminderCount)")
             }
+            if let lastReminder = notificationScheduler.lastPendingReminderDate {
+                LabeledContent(text.localized("最晚一条提醒", "Last Scheduled Reminder"),
+                               value: text.abbreviatedDateTime(lastReminder))
+            }
 
             Toggle(text.localized("启用提醒", "Enable Reminders"), isOn: $appSettings.notificationsEnabled)
 
@@ -305,7 +314,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Picker(text.localized("自动刷新提醒计划", "Auto Refresh Schedule"), selection: $appSettings.notificationRefreshInterval) {
+                Picker(text.localized("前台刷新间隔", "Foreground Refresh Interval"), selection: $appSettings.notificationRefreshInterval) {
                     ForEach(NotificationRefreshInterval.allCases) { interval in
                         Text(interval.title(language: appSettings.language)).tag(interval)
                     }
@@ -361,7 +370,7 @@ struct SettingsView: View {
         } header: {
             Text(text.localized("提醒通知", "Notifications"))
         } footer: {
-            Text(text.localized("授权并启用提醒后，App 会按这里的规则为未来课程和事件创建本地通知，并定期刷新提醒计划；免打扰时段内的提醒不会被计划。", "After permission and reminders are enabled, the app schedules local notifications for upcoming courses and events and refreshes them periodically. Reminders inside quiet hours are skipped."))
+            Text(text.localized("最多提前安排 \(NotificationScheduler.maximumPendingReminders) 条提醒，跳过免打扰时段。打开 App 时会补充提醒。后台刷新时间由系统决定，建议定期回来检查。", "Up to \(NotificationScheduler.maximumPendingReminders) reminders are scheduled outside quiet hours. Opening the app replenishes them. Background refresh depends on the system, so check back periodically."))
         }
     }
 
@@ -416,7 +425,27 @@ struct SettingsView: View {
 
     private var calendarSection: some View {
         Section {
-            Toggle(text.localized("同步课程名称和事件到系统日历", "Sync Courses & Events to Calendar"), isOn: $appSettings.syncCourseEventsToSystemCalendar)
+            Toggle(text.localized("同步课程名称和事件到系统日历", "Sync Courses & Events to Calendar"), isOn: Binding {
+                appSettings.syncCourseEventsToSystemCalendar
+            } set: { enabled in
+                if enabled {
+                    appSettings.syncCourseEventsToSystemCalendar = true
+                } else {
+                    isConfirmingCalendarCleanup = true
+                }
+            })
+            .confirmationDialog(text.localized("关闭日历同步？", "Turn Off Calendar Sync?"),
+                                isPresented: $isConfirmingCalendarCleanup, titleVisibility: .visible) {
+                Button(text.localized("关闭并保留历史记录", "Turn Off and Keep History")) {
+                    turnOffCalendarSync(.keepHistory)
+                }
+                Button(text.localized("关闭并移除全部已同步项目", "Turn Off and Remove All Synced Items"), role: .destructive) {
+                    turnOffCalendarSync(.removeAll)
+                }
+                Button(text.cancelButton, role: .cancel) {}
+            } message: {
+                Text(text.localized("保留历史记录会移除正在进行和未来的同步项目。App 内的课表不受影响。", "Keeping history removes ongoing and upcoming synced items. Your schedule in the app is unchanged."))
+            }
 
             LabeledContent(text.localized("日历权限", "Calendar Permission")) {
                 Text(calendarAuthorizationStatusText)
@@ -457,8 +486,13 @@ struct SettingsView: View {
         } header: {
             Text(text.localized("系统日历", "System Calendar"))
         } footer: {
-            Text(text.localized("开启系统日历同步后，App 会请求日历权限，并把未来课程和事件写入名为 CourseMate 的日历。", "When system calendar sync is enabled, the app asks for calendar permission and writes upcoming courses and events into a CourseMate calendar."))
+            Text(text.localized("开启后，课程和事件会同步到系统的 CourseMate 日历。日常同步会保留已经结束的项目。", "Courses and events sync to the CourseMate calendar. Regular sync keeps past entries."))
         }
+    }
+
+    private func turnOffCalendarSync(_ cleanup: CalendarSyncCleanup) {
+        appSettings.syncCourseEventsToSystemCalendar = false
+        systemCalendarSyncController.disableSync(cleanup: cleanup)
     }
 
     private var appearanceSection: some View {

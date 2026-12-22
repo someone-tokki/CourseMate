@@ -57,7 +57,6 @@ final class CourseStore: ObservableObject {
 
     func reload() {
         originalBytes = nil
-        session = UUID()
         guard UIApplication.shared.isProtectedDataAvailable else { state = .inaccessible; return }
         do {
             let current = try CourseStorage.rawCatalogData(appGroupIdentifier: appGroupIdentifier)
@@ -72,7 +71,9 @@ final class CourseStore: ObservableObject {
                 state = .snapshotFailed
                 return
             }
+            session = UUID()
             state = .ready
+            syncToWatch()
         } catch StorageIssue.inaccessible {
             state = .inaccessible
         } catch {
@@ -129,6 +130,7 @@ final class CourseStore: ObservableObject {
         undoCatalog = nil
         session = UUID()
         state = .ready
+        syncToWatch()
         WidgetCenter.shared.reloadAllTimelines()
     }
 
@@ -188,13 +190,13 @@ final class CourseStore: ObservableObject {
         persist(catalog)
     }
 
-    func addSemester(title: String, startsOn: Date, endsOn: Date, isActive: Bool = false) {
+    func addSemester(_ newSemester: Semester) {
         var catalog = self.catalog
-        let shouldActivate = catalog.semesters.isEmpty || isActive
-        let semester = Semester(title: title, startsOn: startsOn, endsOn: endsOn, isActive: shouldActivate)
+        var semester = newSemester
+        semester.isActive = catalog.semesters.isEmpty || semester.isActive
         catalog.semesters.append(semester)
         selectedSemesterID = semester.id
-        if shouldActivate {
+        if semester.isActive {
             for index in catalog.semesters.indices { catalog.semesters[index].isActive = catalog.semesters[index].id == semester.id }
         }
         persist(catalog)

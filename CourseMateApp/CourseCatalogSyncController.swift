@@ -13,8 +13,7 @@ final class CourseCatalogSyncController: NSObject, ObservableObject, @unchecked 
     private let lock = NSLock()
     private var snapshot: WatchSnapshot?
     private var latest: WatchSnapshot? { lock.withLock { snapshot } }
-    private static let watchSyncScopeKey = "settings.watch.syncScope"
-    private static let globallyShowsEventsOnWatchKey = "settings.events.globalWatch"
+    private var fileRevision: Int?
 
     init(appGroupIdentifier: String = CourseStorage.defaultAppGroupIdentifier) {
         self.appGroupIdentifier = appGroupIdentifier
@@ -22,10 +21,9 @@ final class CourseCatalogSyncController: NSObject, ObservableObject, @unchecked 
         super.init()
     }
 
-    @MainActor func start(with catalog: CourseCatalog) {
+    @MainActor func start() {
         guard let session else { debugStatus = "Watch unavailable"; return }
         session.delegate = self
-        send(catalog)
         if session.activationState != .activated { session.activate() }
     }
 
@@ -35,9 +33,13 @@ final class CourseCatalogSyncController: NSObject, ObservableObject, @unchecked 
             let shared = try CourseStorage.sharedDefaults(appGroupIdentifier)
             let previous = shared.integer(forKey: WatchSnapshot.revisionKey)
             let revision = max(previous + 1, Int(Date().timeIntervalSince1970 * 1000))
-            let next = WatchSnapshot(
-                data: try CourseStorage.encodedCatalogData(catalogForCurrentSettings(catalog)),
-                revision: revision, policy: NextItemDisplayPolicy.load(appGroupIdentifier: appGroupIdentifier)
+            let next = try WatchSnapshot(
+                catalog: catalog,
+                currentSemesterOnly: shared.string(forKey: AppSettings.watchSyncScopeKey) != WatchSyncScope.allSemesters.rawValue,
+                showsEvents: shared.object(forKey: AppSettings.globallyShowsEventsOnWatchKey) as? Bool ?? true,
+                revision: revision,
+                policy: NextItemDisplayPolicy.load(appGroupIdentifier: appGroupIdentifier),
+                language: AppLanguage.load(appGroupIdentifier: appGroupIdentifier)
             )
             shared.set(revision, forKey: WatchSnapshot.revisionKey)
             lock.withLock { snapshot = next }
@@ -55,44 +57,64 @@ final class CourseCatalogSyncController: NSObject, ObservableObject, @unchecked 
         do {
             // Application context replaces pending updates. Avoid queuing every intermediate edit.
             try session.updateApplicationContext(latest.message)
-            debugStatus = "Waiting for Watch confirmation"
+            debugStatus = latest.language.localized("等待手表确认", "Waiting for Watch confirmation")
+        } catch let error as WCError where error.code == .payloadTooLarge {
+            do { try sendFile(latest, using: session) }
+            catch { debugStatus = error.localizedDescription }
         } catch {
             debugStatus = error.localizedDescription
         }
     }
 
-    private func catalogForCurrentSettings(_ catalog: CourseCatalog) -> CourseCatalog {
-        let defaults = UserDefaults(suiteName: appGroupIdentifier) ?? .standard
-        let syncScope = defaults.string(forKey: Self.watchSyncScopeKey) ?? "currentSemester"
-        let showsEventsOnWatch = defaults.object(forKey: Self.globallyShowsEventsOnWatchKey) as? Bool ?? true
-
-        var filteredCatalog = catalog
-        if syncScope == "currentSemester", let activeSemester = catalog.activeSemester {
-            filteredCatalog.semesters = [activeSemester]
-            filteredCatalog.courses = catalog.courses.filter { $0.semesterID == activeSemester.id }
-            let courseIDs = Set(filteredCatalog.courses.map(\.id))
-            filteredCatalog.replacementClasses = catalog.replacementClasses.filter {
-                $0.semesterID == activeSemester.id && courseIDs.contains($0.courseID)
-            }
-            filteredCatalog.events = catalog.events.filter {
-                $0.semesterID == nil || $0.semesterID == activeSemester.id
-            }
-        }
-
-        if !showsEventsOnWatch {
-            filteredCatalog.eventCategories = filteredCatalog.eventCategories.map { category in
-                var copy = category
-                copy.isVisibleOnWatch = false
-                return copy
-            }
-        }
-
-        return filteredCatalog
+    @MainActor private func sendFile(_ packet: WatchSnapshot, using session: WCSession) throws {
+        let transfers = session.outstandingFileTransfers.filter { $0.file.metadata?[WatchSnapshot.revisionKey] != nil }
+        guard !transfers.contains(where: { $0.file.metadata?[WatchSnapshot.revisionKey] as? Int == packet.revision }) else { return }
+        let url = FileManager.default.temporaryDirectory.appending(path: "CourseMate-\(UUID().uuidString).json")
+        try packet.data.write(to: url, options: .atomic)
+        lock.withLock { fileRevision = packet.revision }
+        session.transferFile(url, metadata: packet.metadata)
+        for old in transfers { old.cancel() }
+        debugStatus = packet.language.localized("课表较大，正在通过文件同步", "Large schedule, sending as a file")
     }
 
+    @MainActor private func acknowledge(_ revision: Int) {
+        guard let latest, latest.revision == revision else { return }
+        lastSyncDate = Date()
+        debugStatus = latest.language.localized("已同步", "Synced")
+    }
+
+    private func reply(to message: [String: Any]) -> [String: Any]? {
+        guard message["requestCatalog"] as? Bool == true else { return nil }
+        let (packet, file) = lock.withLock { (snapshot, fileRevision) }
+        guard let packet else { return nil }
+        guard packet.revision == file else { return packet.message }
+
+        // A file can arrive when the watch can't send an acknowledgement. On reconnect
+        // either confirm the cached revision or retry, never send the oversized payload.
+        let cached = message[WatchSnapshot.revisionKey] as? Int
+        Task { @MainActor in
+            guard self.latest?.revision == packet.revision else { return }
+            if cached == packet.revision {
+                self.acknowledge(packet.revision)
+            } else if let session = self.session {
+                self.deliverLatest(using: session)
+            }
+        }
+        return nil
+    }
 }
 
 extension CourseCatalogSyncController: WCSessionDelegate {
+    func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+        guard let revision = fileTransfer.file.metadata?[WatchSnapshot.revisionKey] as? Int else { return }
+        try? FileManager.default.removeItem(at: fileTransfer.file.fileURL)
+        guard let message = error?.localizedDescription else { return }
+        Task { @MainActor in
+            guard self.latest?.revision == revision else { return }
+            self.debugStatus = message
+        }
+    }
+
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
         let message = error?.localizedDescription
         Task { @MainActor in
@@ -112,19 +134,14 @@ extension CourseCatalogSyncController: WCSessionDelegate {
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         if let revision = message[WatchSnapshot.acknowledgementKey] as? Int {
-            Task { @MainActor in
-                guard self.latest?.revision == revision else { return }
-                self.lastSyncDate = Date()
-                self.debugStatus = "Synced"
-            }
-        } else if message["requestCatalog"] as? Bool == true, let latest {
-            session.sendMessage(latest.message, replyHandler: nil, errorHandler: nil)
+            Task { @MainActor in self.acknowledge(revision) }
+        } else if let response = reply(to: message) {
+            session.sendMessage(response, replyHandler: nil, errorHandler: nil)
         }
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                  replyHandler: @escaping ([String: Any]) -> Void) {
-        guard message["requestCatalog"] as? Bool == true, let latest else { replyHandler([:]); return }
-        replyHandler(latest.message)
+        replyHandler(reply(to: message) ?? [:])
     }
 }

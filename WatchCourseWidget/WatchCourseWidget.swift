@@ -49,40 +49,24 @@ struct WatchNextCourseProvider: TimelineProvider {
             completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(900))))
             return
         }
-        let now = Date()
-        let displayPolicy = WatchWidgetSettings.displayPolicy
-        let nextCourse = CourseSchedule.nextCourse(after: now, catalog: catalog, eventVisibilitySurface: .watch, displayPolicy: displayPolicy)
-        let entry = WatchNextCourseEntry(date: now, nextCourse: nextCourse)
-
-        let refreshDate = nextCourse.map { course in
-            let relevantDate = CourseSchedule.displayDeadline(for: course, policy: displayPolicy)
-            return relevantDate.addingTimeInterval(60)
-        } ?? Self.emptyRefreshDate(after: now, displayPolicy: displayPolicy)
-
-        completion(Timeline(entries: [entry], policy: .after(refreshDate)))
-    }
-
-    private static func emptyRefreshDate(after date: Date, displayPolicy: NextItemDisplayPolicy) -> Date {
-        let calendar = Calendar.autoupdatingCurrent
-        if displayPolicy.onlyShowsToday,
-           let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: date)) {
-            return tomorrow.addingTimeInterval(60)
-        }
-
-        return calendar.date(byAdding: .hour, value: 1, to: date) ?? date.addingTimeInterval(3600)
+        let plan = CourseSchedule.widgetTimeline(from: Date(), catalog: catalog, surface: .watch,
+                                                 policy: WatchWidgetSettings.displayPolicy)
+        let entries = plan.changes.map { WatchNextCourseEntry(date: $0.date, nextCourse: $0.item) }
+        completion(Timeline(entries: entries, policy: .after(plan.refresh)))
     }
 }
 
 @main
 struct WatchCourseWidget: Widget {
     let kind = "WatchCourseWidget"
+    private let language = AppLanguage.load()
 
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: WatchNextCourseProvider()) { entry in
             WatchNextCourseWidgetView(entry: entry)
         }
-        .configurationDisplayName("下一节课")
-        .description("在 Apple Watch 智能叠放中显示下一门课。")
+        .configurationDisplayName(language.localized("下一节课", "Up Next"))
+        .description(language.localized("在 Apple Watch 智能叠放中显示下一门课。", "See your next class or event in the Smart Stack."))
         .supportedFamilies([.accessoryRectangular, .accessoryInline, .accessoryCircular])
     }
 }
@@ -90,27 +74,30 @@ struct WatchCourseWidget: Widget {
 private struct WatchNextCourseWidgetView: View {
     @Environment(\.widgetFamily) private var family
     let entry: WatchNextCourseEntry
+    private let language = AppLanguage.load()
 
     var body: some View {
         Group {
             if entry.unavailable {
-                Label("请打开 CourseMate 检查课表", systemImage: "calendar.badge.exclamationmark")
+                Label(language.localized("请打开 CourseMate 检查课表", "Open CourseMate to check your schedule"), systemImage: "calendar.badge.exclamationmark")
             } else if let nextCourse = entry.nextCourse {
                 switch family {
                 case .accessoryInline:
                     Label(inlineTitle(for: nextCourse), systemImage: icon(for: nextCourse))
                 case .accessoryCircular:
-                    Gauge(value: progress(to: nextCourse)) {
+                    ProgressView(timerInterval: progressInterval(for: nextCourse), countsDown: false) {
                         Image(systemName: icon(for: nextCourse))
                     } currentValueLabel: {
                         Text(nextCourse.startDate, format: .dateTime.hour().minute())
                     }
-                    .gaugeStyle(.accessoryCircular)
+                    .progressViewStyle(.circular)
                 default:
                     rectangular(nextCourse)
                 }
             } else {
-                Label(WatchWidgetSettings.displayPolicy.onlyShowsToday ? "今日无剩余日程" : "没有课程", systemImage: "calendar")
+                Label(WatchWidgetSettings.displayPolicy.onlyShowsToday
+                      ? language.localized("今日无剩余日程", "Nothing else today")
+                      : language.localized("没有课程", "Nothing coming up"), systemImage: "calendar")
             }
         }
         .containerBackground(.fill.tertiary, for: .widget)
@@ -150,9 +137,9 @@ private struct WatchNextCourseWidgetView: View {
     private func nextCoursePrefix(_ nextCourse: ScheduledCourseInstance) -> String {
         switch nextCourse.source {
         case .replacement:
-            return "额外 "
+            return language.localized("额外 ", "Extra ")
         case .event:
-            return "事件 "
+            return language.localized("事件 ", "Event ")
         case .recurring:
             return ""
         }
@@ -161,7 +148,7 @@ private struct WatchNextCourseWidgetView: View {
     private func badge(for nextCourse: ScheduledCourseInstance) -> String? {
         switch nextCourse.source {
         case .replacement:
-            return "额外加课"
+            return language.localized("额外加课", "Extra Class")
         case .event(_, let category):
             return category.name
         case .recurring:
@@ -186,15 +173,10 @@ private struct WatchNextCourseWidgetView: View {
         return location.isEmpty ? nil : location
     }
 
-    private func progress(to nextCourse: ScheduledCourseInstance) -> Double {
-        let now = Date()
-        if now < nextCourse.startDate {
-            let oneDayBefore = nextCourse.startDate.addingTimeInterval(-24 * 60 * 60)
-            let total = nextCourse.startDate.timeIntervalSince(oneDayBefore)
-            return max(0, min(1, now.timeIntervalSince(oneDayBefore) / total))
+    private func progressInterval(for item: ScheduledCourseInstance) -> ClosedRange<Date> {
+        if entry.date < item.startDate {
+            return item.startDate.addingTimeInterval(-24 * 60 * 60)...item.startDate
         }
-
-        let total = nextCourse.endDate.timeIntervalSince(nextCourse.startDate)
-        return max(0, min(1, now.timeIntervalSince(nextCourse.startDate) / total))
+        return item.startDate...item.endDate
     }
 }

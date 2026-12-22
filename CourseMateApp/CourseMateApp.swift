@@ -9,6 +9,8 @@ struct CourseMateApp: App {
 
     init() {
         let catalogSyncController = CourseCatalogSyncController()
+        // Register the Watch delegate early, but wait for UIKit before reading protected data.
+        catalogSyncController.start()
         _catalogSyncController = StateObject(wrappedValue: catalogSyncController)
         _store = StateObject(wrappedValue: CourseStore(syncController: catalogSyncController))
     }
@@ -22,12 +24,14 @@ struct CourseMateApp: App {
                 .environmentObject(notificationScheduler)
                 .environmentObject(systemCalendarSyncController)
         }
+        .backgroundTask(.appRefresh(NotificationScheduler.refreshIdentifier)) { [notificationScheduler, store] in
+            await notificationScheduler.refreshInBackground(store: store)
+        }
     }
 }
 
 private struct CourseSession: View {
     @EnvironmentObject private var store: CourseStore
-    @EnvironmentObject private var catalogSyncController: CourseCatalogSyncController
     @StateObject private var appSettings = AppSettings()
     @EnvironmentObject private var notificationScheduler: NotificationScheduler
     @EnvironmentObject private var systemCalendarSyncController: SystemCalendarSyncController
@@ -39,12 +43,18 @@ private struct CourseSession: View {
                 activeSession
             } else {
                 NavigationStack { DataBackupView() }
+                    .onChange(of: scenePhase, initial: true) { _, phase in
+                        if phase == .active, store.state == .inaccessible, UIApplication.shared.isProtectedDataAvailable {
+                            store.reload()
+                        }
+                    }
                     .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                         if store.state == .inaccessible { store.reload() }
                     }
             }
         }
         .environmentObject(appSettings)
+        .environment(\.locale, appSettings.language.locale)
         .preferredColorScheme(appSettings.appearanceMode.colorScheme)
     }
 
@@ -55,13 +65,11 @@ private struct CourseSession: View {
             } message: {
                 Text(appSettings.text.localized("原课表已保留。请检查存储空间和课表权限后重试。", "Your previous schedule is intact. Check storage and access, then retry."))
             }
-            .onAppear {
-                catalogSyncController.start(with: store.catalog)
-            }
             .task(id: appSettings.notificationRefreshInterval.rawValue) {
                 await refreshNotificationSchedulePeriodically()
             }
             .task(id: store.catalog) {
+                guard scenePhase != .background else { return }
                 await notificationScheduler.reschedule(catalog: store.catalog, settings: appSettings)
             }
             .onChange(of: appSettings.notificationScheduleToken) { _, _ in
@@ -69,20 +77,22 @@ private struct CourseSession: View {
             }
             .task(id: store.catalog) { await refreshCalendar() }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { Task { await refreshCalendar() } }
+                guard phase == .active else { return }
+                Task {
+                    guard store.state == .ready else { return }
+                    await notificationScheduler.reschedule(catalog: store.catalog, settings: appSettings)
+                    await refreshCalendar()
+                }
             }
             .onChange(of: appSettings.syncCourseEventsToSystemCalendar) { _, isEnabled in
+                guard isEnabled else { return }
                 Task {
-                    if isEnabled {
-                        let granted = await systemCalendarSyncController.requestAccess()
-                        guard appSettings.syncCourseEventsToSystemCalendar else { return }
-                        if granted {
-                            await refreshCalendar()
-                        } else {
-                            appSettings.syncCourseEventsToSystemCalendar = false
-                        }
+                    let granted = await systemCalendarSyncController.requestAccess()
+                    guard appSettings.syncCourseEventsToSystemCalendar else { return }
+                    if granted {
+                        await refreshCalendar()
                     } else {
-                        systemCalendarSyncController.disableSyncAndRemoveEvents()
+                        appSettings.syncCourseEventsToSystemCalendar = false
                     }
                 }
             }
@@ -106,7 +116,7 @@ private struct CourseSession: View {
                 return
             }
 
-            guard appSettings.notificationsEnabled else { continue }
+            guard scenePhase == .active, appSettings.notificationsEnabled else { continue }
             await notificationScheduler.reschedule(catalog: store.catalog, settings: appSettings)
         }
     }

@@ -14,6 +14,7 @@ final class SystemCalendarSyncController: ObservableObject {
     private let calendarIdentifierKey = "systemCalendarSync.calendarIdentifier"
     private let syncedEventIdentifiersKey = "systemCalendarSync.syncedEventIdentifiers"
     private let eventMapKey = "systemCalendarSync.sourceIDs"
+    private let historyKey = "systemCalendarSync.historyIDs"
     private let cleanupKey = "systemCalendarSync.pendingCleanup"
     private let syncHorizonDays = 180
 
@@ -49,8 +50,10 @@ final class SystemCalendarSyncController: ObservableObject {
 
         do {
             let calendar = try courseMateCalendar()
-            let desired = calendarCourseEvents(from: catalog, in: calendar) + calendarAppEvents(from: catalog, in: calendar)
-            try reconcile(desired, in: calendar)
+            let now = Date()
+            let desired = calendarCourseEvents(from: catalog, in: calendar, now: now)
+                + calendarAppEvents(from: catalog, in: calendar, now: now)
+            try reconcile(desired, in: calendar, now: now, cleanup: .keepHistory)
             defaults.removeObject(forKey: cleanupKey)
             lastSyncDate = Date()
             lastErrorMessage = nil
@@ -61,19 +64,22 @@ final class SystemCalendarSyncController: ObservableObject {
     }
 
     func finishPendingCleanup() {
-        guard defaults.bool(forKey: cleanupKey) else { return }
-        disableSyncAndRemoveEvents()
+        guard defaults.object(forKey: cleanupKey) != nil else { return }
+        // An older version stored a Boolean and only supported removing all synced items.
+        let scope = defaults.string(forKey: cleanupKey).flatMap(CalendarSyncCleanup.init(rawValue:))
+        disableSync(cleanup: scope ?? .keepHistory)
     }
 
-    func disableSyncAndRemoveEvents() {
-        defaults.set(true, forKey: cleanupKey)
+    func disableSync(cleanup: CalendarSyncCleanup) {
+        defaults.set(cleanup.rawValue, forKey: cleanupKey)
         refreshStatus()
         guard canWriteCalendarEvents else { return }
         do {
             if let id = defaults.string(forKey: calendarIdentifierKey),
                let calendar = eventStore.calendar(withIdentifier: id) {
-                try reconcile([], in: calendar)
-            } else if !(defaults.stringArray(forKey: syncedEventIdentifiersKey) ?? []).isEmpty {
+                try reconcile([], in: calendar, now: Date(), cleanup: cleanup)
+            } else if !(defaults.stringArray(forKey: syncedEventIdentifiersKey) ?? []).isEmpty
+                        || !(defaults.stringArray(forKey: historyKey) ?? []).isEmpty {
                 return
             }
             defaults.removeObject(forKey: cleanupKey)
@@ -116,9 +122,15 @@ final class SystemCalendarSyncController: ObservableObject {
 
     // Limit edits to IDs created by this app inside its own calendar. Stage removals and
     // additions together so a failed save cannot delete the old schedule up front.
-    private func reconcile(_ desired: [Entry], in calendar: EKCalendar) throws {
+    private func reconcile(_ desired: [Entry], in calendar: EKCalendar, now: Date, cleanup: CalendarSyncCleanup) throws {
         let mapping = defaults.dictionary(forKey: eventMapKey) as? [String: String] ?? [:]
-        let knownIDs = Set(defaults.stringArray(forKey: syncedEventIdentifiersKey) ?? []).union(mapping.values)
+        var knownIDs = Set(defaults.stringArray(forKey: syncedEventIdentifiersKey) ?? []).union(mapping.values)
+        // Don't fetch years of completed events on every foreground refresh.
+        var history = Set(defaults.stringArray(forKey: historyKey) ?? [])
+        if cleanup == .removeAll {
+            knownIDs.formUnion(history)
+            history.removeAll()
+        }
         var previous: [String: EKEvent] = [:]
         for id in knownIDs {
             if let event = eventStore.event(withIdentifier: id), event.calendar.calendarIdentifier == calendar.calendarIdentifier {
@@ -150,21 +162,29 @@ final class SystemCalendarSyncController: ObservableObject {
             }
             saved[key] = event
         }
-        for obsolete in previous.values {
+        let obsoleteIDs = cleanup.idsToRemove(unmatchedEndDates: previous.mapValues(\.endDate), now: now)
+        for (id, obsolete) in previous {
+            guard obsoleteIDs.contains(id) else {
+                history.insert(id)
+                continue
+            }
             try eventStore.remove(obsolete, span: .thisEvent, commit: false)
         }
         try eventStore.commit()
         let updated = saved.compactMapValues { $0.eventIdentifier }
         defaults.set(updated, forKey: eventMapKey)
         defaults.set(Array(updated.values), forKey: syncedEventIdentifiersKey)
+        defaults.set(Array(history), forKey: historyKey)
         syncedItemCount = updated.count
     }
 
-    private func calendarCourseEvents(from catalog: CourseCatalog, in calendar: EKCalendar) -> [Entry] {
-        let now = Date()
+    private func calendarCourseEvents(from catalog: CourseCatalog, in calendar: EKCalendar, now: Date) -> [Entry] {
         let systemCalendar = Calendar.autoupdatingCurrent
         let end = systemCalendar.date(byAdding: .day, value: syncHorizonDays, to: now) ?? now.addingTimeInterval(TimeInterval(syncHorizonDays * 24 * 60 * 60))
         let interval = DateInterval(start: now, end: end)
+        let calendars = Dictionary(uniqueKeysWithValues: catalog.semesters.map {
+            ($0.id, $0.schoolCalendar(using: systemCalendar))
+        })
 
         return CourseSchedule.classInstances(
             in: interval, catalog: catalog, calendar: systemCalendar, onlyCurrentSemester: false
@@ -181,15 +201,15 @@ final class SystemCalendarSyncController: ObservableObject {
                 if case .replacement(let extra) = instance.source {
                     key = "extra." + extra.id.uuidString
                 } else {
-                    let day = systemCalendar.startOfDay(for: instance.startDate).timeIntervalSince1970
+                    let school = calendars[instance.course.semesterID] ?? systemCalendar
+                    let day = school.startOfDay(for: instance.startDate).timeIntervalSince1970
                     key = "class.\(instance.course.id).\(instance.occurrence.id).\(day)"
                 }
                 return (key, event)
             }
     }
 
-    private func calendarAppEvents(from catalog: CourseCatalog, in calendar: EKCalendar) -> [Entry] {
-        let now = Date()
+    private func calendarAppEvents(from catalog: CourseCatalog, in calendar: EKCalendar, now: Date) -> [Entry] {
         let activeSemesterID = catalog.activeSemester?.id
 
         return catalog.events
@@ -197,13 +217,13 @@ final class SystemCalendarSyncController: ObservableObject {
             .filter { event in
                 event.semesterID == nil || event.semesterID == activeSemesterID
             }
-            .filter { $0.effectiveEndDate > now }
+            .filter { $0.displayEndDate > now }
             .map { appEvent in
                 let event = EKEvent(eventStore: eventStore)
                 event.calendar = calendar
                 event.title = appEvent.title
                 event.startDate = appEvent.happensAt
-                event.endDate = appEvent.effectiveEndDate > appEvent.happensAt ? appEvent.effectiveEndDate : appEvent.happensAt.addingTimeInterval(30 * 60)
+                event.endDate = appEvent.displayEndDate
                 event.location = appEvent.location
                 event.notes = appEvent.notes
                 return ("event." + appEvent.id.uuidString, event)

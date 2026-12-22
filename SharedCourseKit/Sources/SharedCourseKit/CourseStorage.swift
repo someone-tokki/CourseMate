@@ -55,9 +55,6 @@ public enum CourseStorage {
     }
 
     public static func decodeCatalog(from data: Data) throws -> CourseCatalog {
-        struct Header: Decodable { let schemaVersion: Int? }
-        let header = try JSONDecoder().decode(Header.self, from: data)
-        guard (header.schemaVersion ?? 1) == 1 else { throw StorageIssue.unsupported }
         let catalog = try JSONDecoder.courseMate.decode(CourseCatalog.self, from: data)
         try catalog.validate()
         return catalog

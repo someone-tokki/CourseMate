@@ -23,8 +23,7 @@ struct CourseImportSheet: View {
         } else {
             CourseImportPasteView(csvText: $csvText) {
                 pastedPreview = CourseImportParser.parse(
-                    csvText.trimmingCharacters(in: .whitespacesAndNewlines),
-                    semester: request.semester, existing: store.catalog.courses
+                    csvText, semester: request.semester, existing: store.catalog.courses
                 )
             }
         }

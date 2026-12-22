@@ -84,8 +84,9 @@ private func course(_ weekday: Weekday, _ hour: Int, _ minute: Int, _ duration: 
     }
 }
 
+private let header = "\u{FEFF}course_key,course_name,instructor,weekday,start_time,end_time,duration_minutes,location,week_pattern,week_numbers,start_period,end_period,notes\r\n"
+
 @Test func csvImportIsRepeatableAndBounded() {
-    let header = "\u{FEFF}course_key,course_name,instructor,weekday,start_time,end_time,duration_minutes,location,week_pattern,week_numbers,start_period,end_period,notes\r\n"
     let row = "one,Math,T,monday,08:30,10:00,90,\"A, 1\",custom,1-16,1,2,\r\n"
     let first = CourseImportParser.parse(header + row + row, semester: term)
     #expect(first.canImport)
@@ -101,6 +102,28 @@ private func course(_ weekday: Weekday, _ hour: Int, _ minute: Int, _ duration: 
     #expect(CourseImportParser.parseWeekNumbers("1-3，5周") == [1, 2, 3, 5])
 }
 
+@Test func csvWithoutCourseCodesKeepsNamesTeachersAndPunctuationDistinct() {
+    let time = ",08:30,10:00,90,Lab,everyWeek,,,,\n"
+    let csv = header + ",C,T,monday" + time + ",C++,T,monday" + time
+        + "__MISSING__, C++ , T ,tuesday" + time + ",C++,Other,monday" + time
+        + "C,Swift,T,monday" + time
+    let preview = CourseImportParser.parse(csv, semester: term)
+    #expect(preview.canImport)
+    #expect(preview.courses.map(\.name) == ["C", "C++", "C++", "Swift"])
+    #expect(preview.courses.map(\.occurrences.count) == [1, 2, 1, 1])
+    let conflict = header + "id,C,T,monday" + time + "id,C++,T,tuesday" + time
+    #expect(CourseImportParser.parse(conflict, semester: term).errors.first?.line == 3)
+}
+
+@Test func csvReportsPhysicalLinesIncludingBlanksAndQuotedNewlines() {
+    let csv = header + "\r\n \n\r\nbad\n,M,T,monday,08:00,09:00,60,\"A\r\nB\",everyWeek,,,,\nwrong"
+    let result = CourseImportParser.parse(csv, semester: term)
+    #expect(result.errors.compactMap(\.line) == [5, 8])
+    #expect(result.courses.first?.location == "A\r\nB")
+    #expect(CourseImportParser.parse("\n\nbad", semester: term).errors.first?.line == 3)
+    #expect(CourseImportParser.parse(header + "\n\"unclosed\nline", semester: term).errors.first?.line == 3)
+}
+
 @Test func watchRejectsStaleMessages() {
     let current = WatchSnapshot(data: Data([1]), revision: 15, policy: .init(pointEventGraceMinutes: 60))
     let packet = WatchSnapshot(message: current.message)
@@ -111,6 +134,71 @@ private func course(_ weekday: Weekday, _ hour: Int, _ minute: Int, _ duration: 
     let legacy = WatchSnapshot(message: [CourseStorage.catalogTransferDataKey: Data([1])])
     #expect(legacy?.shouldAccept(after: 0) == true)
     #expect(legacy?.shouldAccept(after: 15) == false)
+    #expect(legacy?.language == .simplifiedChinese)
+}
+
+@Test func watchPacketIsCompactAndKeepsPhoneDataAndDeliveryOrderIntact() throws {
+    let other = Semester(title: "Other", startsOn: day(1), endsOn: day(12))
+    let today = course(.monday, 8, 0, 50)
+    let prior = Course(semesterID: other.id, name: "Prior", location: "Hall")
+    let category = EventCategory(name: "Exam", isVisibleOnWatch: true)
+    let hidden = EventCategory(name: "Private", isVisibleOnWatch: false)
+    let events = [
+        CourseEvent(categoryID: category.id, courseID: prior.id, title: "Current", happensAt: day(0), notes: "Private text"),
+        CourseEvent(categoryID: category.id, title: "Completed", happensAt: day(1), isCompleted: true),
+        CourseEvent(categoryID: hidden.id, title: "Hidden", happensAt: day(1)),
+        CourseEvent(categoryID: category.id, semesterID: other.id, title: "Other", happensAt: day(1))
+    ]
+    let source = CourseCatalog(semesters: [term, other], courses: [today, prior], eventCategories: [category, hidden], events: events)
+    let packet = try WatchSnapshot(catalog: source, currentSemesterOnly: true, showsEvents: true,
+                                   revision: 19, policy: .defaultValue, language: .english)
+    #expect(!packet.data.contains(0x0A))
+    #expect(!String(decoding: packet.data, as: UTF8.self).contains("Private text"))
+    let copy = try CourseStorage.decodeCatalog(from: packet.data)
+    try copy.validate(checkReferences: true)
+    #expect(copy.courses == [today])
+    #expect(copy.events.map(\.title) == ["Current"])
+    #expect(copy.events.first?.courseID == nil)
+    #expect(source.events[0].notes == "Private text")
+    #expect(source.events[0].courseID == prior.id)
+
+    var file = packet.metadata
+    #expect(WatchSnapshot(message: file) == nil)
+    file[CourseStorage.catalogTransferDataKey] = packet.data
+    let fromFile = try #require(WatchSnapshot(message: file))
+    #expect(fromFile.language == .english)
+    #expect(!fromFile.shouldAccept(after: 20))
+    let all = try WatchSnapshot(catalog: source, currentSemesterOnly: false, showsEvents: false,
+                                revision: 20, policy: .defaultValue, language: .english)
+    let noEvents = try CourseStorage.decodeCatalog(from: all.data)
+    #expect(noEvents.events.isEmpty)
+    #expect(noEvents.courses == source.courses)
+}
+
+@Test func widgetTimelineFollowsDisplayRulesThroughMidnight() {
+    let category = EventCategory(name: "Exam", isVisibleInWidget: true, isVisibleOnWatch: true)
+    let point = CourseEvent(categoryID: category.id, title: "Late", happensAt: day(0, 23, 50))
+    let catalog = CourseCatalog(semesters: [term], courses: [course(.monday, 9, 0, 60), course(.tuesday, 9, 0, 60)],
+                                eventCategories: [category], events: [point])
+    let policy = NextItemDisplayPolicy(durationProgressPercentage: 50, pointEventGraceMinutes: 20)
+    let start = day(0, 8)
+    let plan = CourseSchedule.widgetTimeline(from: start, catalog: catalog, calendar: utc, surface: .widget, policy: policy)
+    #expect(plan.changes.map(\.date) == [start, day(0, 9, 30), day(1), day(1, 9, 30)])
+    #expect(plan.refresh == day(1))
+    for change in plan.changes {
+        let expected = CourseSchedule.nextCourse(after: change.date, catalog: catalog, calendar: utc,
+                                                 eventVisibilitySurface: .widget, displayPolicy: policy)
+        #expect(change.item?.id == expected?.id)
+    }
+    let watch = CourseSchedule.widgetTimeline(from: start, catalog: catalog, calendar: utc, surface: .watch,
+                                              policy: policy, includeEvents: false)
+    #expect(watch.changes.map(\.date) == [start, day(0, 9), day(0, 9, 30), day(1), day(1, 9), day(1, 9, 30)])
+    #expect(watch.changes[2].item == nil)
+    let events = CourseSchedule.widgetTimeline(from: start, catalog: catalog, calendar: utc, surface: .widget,
+                                               policy: .init(pointEventGraceMinutes: 20, onlyShowsToday: false),
+                                               includeCourses: false)
+    #expect(events.changes.map(\.date) == [start, day(1, 0, 10)])
+    #expect(events.changes.last?.item == nil)
 }
 
 @Test func remindersAndCalendarShareOnlyTheRequestedClasses() {
@@ -132,4 +220,14 @@ private func course(_ weekday: Weekday, _ hour: Int, _ minute: Int, _ duration: 
     let all = classes(false)
     #expect(all.map(\.startDate).sorted() == [day(0, 8), day(0, 12), day(1, 9)])
     #expect(all.first { $0.startDate == day(0, 12) }?.course.location == "Lab")
+}
+
+@Test func calendarCleanupKeepsFinishedItemsUntilExplicitRemoval() {
+    let now = day(0, 10)
+    let point = CourseEvent(categoryID: UUID(), title: "Due", happensAt: day(0, 9, 45))
+    #expect(point.effectiveEndDate == day(0, 9, 45))
+    #expect(point.displayEndDate == day(0, 10, 15))
+    let ends = ["past": day(-1), "ended": now, "ongoing": point.displayEndDate, "future": day(1)]
+    #expect(CalendarSyncCleanup.keepHistory.idsToRemove(unmatchedEndDates: ends, now: now) == ["ongoing", "future"])
+    #expect(CalendarSyncCleanup.removeAll.idsToRemove(unmatchedEndDates: ends, now: now) == Set(ends.keys))
 }

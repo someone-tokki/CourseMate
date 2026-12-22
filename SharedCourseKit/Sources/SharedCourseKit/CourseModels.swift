@@ -46,19 +46,33 @@ public struct Semester: Codable, Identifiable, Equatable, Sendable {
     public var startsOn: Date
     public var endsOn: Date
     public var isActive: Bool
+    /// Absent in legacy catalogs. Nil retains device time and seven-day weeks from the first day.
+    public var timeZoneIdentifier: String?
+    public var firstWeekday: Weekday?
 
     public init(
         id: UUID = UUID(),
         title: String,
         startsOn: Date,
         endsOn: Date,
-        isActive: Bool = false
+        isActive: Bool = false,
+        timeZoneIdentifier: String? = nil,
+        firstWeekday: Weekday? = nil
     ) {
         self.id = id
         self.title = title
         self.startsOn = startsOn
         self.endsOn = endsOn
         self.isActive = isActive
+        self.timeZoneIdentifier = timeZoneIdentifier
+        self.firstWeekday = firstWeekday
+    }
+
+    public func schoolCalendar(using base: Calendar = .autoupdatingCurrent) -> Calendar {
+        guard let timeZoneIdentifier, let zone = TimeZone(identifier: timeZoneIdentifier) else { return base }
+        var calendar = base
+        calendar.timeZone = zone
+        return calendar
     }
 }
 
@@ -310,6 +324,11 @@ public struct CourseEvent: Codable, Identifiable, Equatable, Sendable {
         guard let endsAt, endsAt > happensAt else { return happensAt }
         return endsAt
     }
+
+    /// A point event occupies the same half-hour block in the timetable and in EventKit.
+    public var displayEndDate: Date {
+        effectiveEndDate > happensAt ? effectiveEndDate : happensAt.addingTimeInterval(30 * 60)
+    }
 }
 
 public struct Course: Codable, Identifiable, Equatable, Sendable {
@@ -377,6 +396,8 @@ public struct Course: Codable, Identifiable, Equatable, Sendable {
 }
 
 public struct CourseCatalog: Codable, Equatable, Sendable {
+    public static let currentSchemaVersion = 1
+    public let schemaVersion: Int
     public var semesters: [Semester]
     public var courses: [Course]
     public var replacementClasses: [ReplacementClass]
@@ -390,6 +411,7 @@ public struct CourseCatalog: Codable, Equatable, Sendable {
         eventCategories: [EventCategory] = EventCategory.defaultCategories,
         events: [CourseEvent] = []
     ) {
+        schemaVersion = Self.currentSchemaVersion
         self.semesters = semesters
         self.courses = courses
         self.replacementClasses = replacementClasses
@@ -398,6 +420,7 @@ public struct CourseCatalog: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case schemaVersion
         case semesters
         case courses
         case replacementClasses
@@ -407,6 +430,9 @@ public struct CourseCatalog: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        // Original v1 files had no version. Reject future schemas before decoding their fields.
+        schemaVersion = container.contains(.schemaVersion) ? try container.decode(Int.self, forKey: .schemaVersion) : 1
+        guard schemaVersion == Self.currentSchemaVersion else { throw StorageIssue.unsupported }
         semesters = try container.decode([Semester].self, forKey: .semesters)
         courses = try container.decode([Course].self, forKey: .courses)
         replacementClasses = try container.decodeIfPresent([ReplacementClass].self, forKey: .replacementClasses) ?? []

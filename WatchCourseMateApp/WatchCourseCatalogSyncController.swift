@@ -6,6 +6,7 @@ import WidgetKit
 
 final class WatchCourseCatalogSyncController: NSObject, ObservableObject, @unchecked Sendable {
     @Published private(set) var catalog: CourseCatalog
+    @Published private(set) var language: AppLanguage
 
     private let session: WCSession?
     private let appGroupIdentifier: String
@@ -14,6 +15,7 @@ final class WatchCourseCatalogSyncController: NSObject, ObservableObject, @unche
     init(appGroupIdentifier: String = CourseStorage.defaultAppGroupIdentifier) {
         self.appGroupIdentifier = appGroupIdentifier
         self.catalog = CourseStorage.loadCatalog(appGroupIdentifier: appGroupIdentifier)
+        self.language = AppLanguage.load(appGroupIdentifier: appGroupIdentifier)
         self.session = WCSession.isSupported() ? .default : nil
         super.init()
     }
@@ -37,7 +39,8 @@ final class WatchCourseCatalogSyncController: NSObject, ObservableObject, @unche
         guard let session, session.activationState == .activated else { return }
         receive(session.receivedApplicationContext)
         guard session.isReachable else { return }
-        session.sendMessage(["requestCatalog": true], replyHandler: { [weak self] reply in
+        let cached = try? CourseStorage.sharedDefaults(appGroupIdentifier).integer(forKey: WatchSnapshot.revisionKey)
+        session.sendMessage(["requestCatalog": true, WatchSnapshot.revisionKey: cached ?? 0], replyHandler: { [weak self] reply in
             self?.receive(reply)
         }, errorHandler: nil)
     }
@@ -52,6 +55,8 @@ final class WatchCourseCatalogSyncController: NSObject, ObservableObject, @unche
                     let next = try CourseStorage.decodeCatalog(from: packet.data)
                     try CourseStorage.saveCatalogData(packet.data, appGroupIdentifier: appGroupIdentifier)
                     NextItemDisplayPolicy.save(packet.policy, appGroupIdentifier: appGroupIdentifier)
+                    shared.set(packet.language.rawValue, forKey: AppLanguage.key)
+                    language = packet.language
                     shared.set(packet.revision, forKey: WatchSnapshot.revisionKey)
                     catalog = next
                     WidgetCenter.shared.reloadAllTimelines()
@@ -67,6 +72,14 @@ final class WatchCourseCatalogSyncController: NSObject, ObservableObject, @unche
 }
 
 extension WatchCourseCatalogSyncController: WCSessionDelegate {
+    func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        // The system removes the received file immediately after this callback returns.
+        guard var message = file.metadata, message[WatchSnapshot.revisionKey] is Int,
+              let data = try? Data(contentsOf: file.fileURL) else { return }
+        message[CourseStorage.catalogTransferDataKey] = data
+        receive(message)
+    }
+
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
         if state == .activated { requestLatestCatalog() }
     }

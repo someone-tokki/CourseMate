@@ -5,15 +5,18 @@ import Combine
 @main
 struct WatchCourseMateApp: App {
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var syncController = WatchCourseCatalogSyncController()
+    @StateObject private var syncController: WatchCourseCatalogSyncController
+
+    init() {
+        let controller = WatchCourseCatalogSyncController()
+        _syncController = StateObject(wrappedValue: controller)
+        controller.start()
+    }
 
     var body: some Scene {
         WindowGroup {
             WatchTodayCoursesView()
                 .environmentObject(syncController)
-                .onAppear {
-                    syncController.start()
-                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         syncController.refresh()
@@ -29,6 +32,7 @@ struct WatchTodayCoursesView: View {
     @State private var didScrollToInitialItem = false
 
     private let minuteTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
+    private var language: AppLanguage { syncController.language }
 
     private var todayItems: [ScheduledCourseInstance] {
         CourseSchedule.coursesToday(on: now, catalog: syncController.catalog, eventVisibilitySurface: .watch)
@@ -50,12 +54,12 @@ struct WatchTodayCoursesView: View {
         NavigationStack {
             Group {
                 if todayItems.isEmpty {
-                    ContentUnavailableView("今天没有日程", systemImage: "calendar")
+                    ContentUnavailableView(language.localized("今天没有日程", "Nothing today"), systemImage: "calendar")
                 } else {
                     todayItemList
                 }
             }
-            .navigationTitle("今日日程")
+            .navigationTitle(language.localized("今日日程", "Today"))
         }
         .onAppear {
             now = Date()
@@ -94,7 +98,7 @@ struct WatchTodayCoursesView: View {
         List {
             Section {
                 ForEach(todayItems) { item in
-                    WatchEventRow(item: item, referenceDate: now, isFocused: item.id == focusedItemID)
+                    WatchEventRow(item: item, referenceDate: now, isFocused: item.id == focusedItemID, language: language)
                         .id(item.id)
                 }
             } header: {
@@ -105,10 +109,10 @@ struct WatchTodayCoursesView: View {
 
     private var headerTitle: String {
         if remainingItemsCount == 0 {
-            return "今日已结束 \(todayItems.count) 项"
+            return language.localized("今日已结束 \(todayItems.count) 项", "Finished today · \(todayItems.count)")
         }
 
-        return "今日 \(todayItems.count) 项 · 剩余 \(remainingItemsCount) 项"
+        return language.localized("今日 \(todayItems.count) 项 · 剩余 \(remainingItemsCount) 项", "\(todayItems.count) today · \(remainingItemsCount) left")
     }
 
     private func scrollToFocusedItemIfNeeded(_ proxy: ScrollViewProxy) {
@@ -127,6 +131,7 @@ private struct WatchEventRow: View {
     let item: ScheduledCourseInstance
     let referenceDate: Date
     let isFocused: Bool
+    let language: AppLanguage
 
     private var isInProgress: Bool {
         item.startDate <= referenceDate && referenceDate < item.endDate
@@ -186,15 +191,15 @@ private struct WatchEventRow: View {
 
     private var statusText: String? {
         if isInProgress {
-            return "进行中"
+            return language.localized("进行中", "Now")
         }
 
         if isFinished {
-            return "已结束"
+            return language.localized("已结束", "Ended")
         }
 
         if isFocused {
-            return "下一项"
+            return language.localized("下一项", "Next")
         }
 
         return categoryName

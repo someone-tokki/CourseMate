@@ -24,12 +24,7 @@ enum DraftPersistence {
     }
 }
 
-enum AppLanguage: String, CaseIterable, Identifiable {
-    case simplifiedChinese = "zh-Hans"
-    case english = "en"
-
-    var id: String { rawValue }
-
+extension AppLanguage {
     var displayName: String {
         switch self {
         case .simplifiedChinese:
@@ -37,10 +32,6 @@ enum AppLanguage: String, CaseIterable, Identifiable {
         case .english:
             "English"
         }
-    }
-
-    var locale: Locale {
-        Locale(identifier: rawValue)
     }
 }
 
@@ -412,7 +403,7 @@ final class AppSettings: ObservableObject {
         didSet { set(globallyShowsEventsOnWatch, forKey: Self.globallyShowsEventsOnWatchKey) }
     }
 
-    private static let languageKey = "app.language"
+    private static let languageKey = AppLanguage.key
     private static let scheduleDayViewportKey = "settings.schedule.dayViewport"
     private static let showsWeekendsKey = "settings.schedule.showsWeekends"
     private static let scheduleStartHourKey = "settings.schedule.startHour"
@@ -447,7 +438,7 @@ final class AppSettings: ObservableObject {
     private static let hidesCompletedEventsKey = "settings.events.hidesCompleted"
     private static let globallyShowsEventsInTimetableKey = "settings.events.globalTimetable"
     private static let globallyShowsEventsInWidgetKey = "settings.events.globalWidget"
-    private static let globallyShowsEventsOnWatchKey = "settings.events.globalWatch"
+    static let globallyShowsEventsOnWatchKey = "settings.events.globalWatch"
 
     // Calendar identifiers, OS permissions and drafts are device-local.
     private static let portableKeys: Set<String> = [
@@ -552,6 +543,7 @@ final class AppSettings: ObservableObject {
 
     var notificationScheduleToken: String {
         [
+            language.rawValue,
             "\(courseReminderMinutes)",
             "\(eventReminderMinutes)",
             "\(quietHoursEnabled)",
@@ -680,7 +672,7 @@ struct AppText {
     var settingsTitle: String { localized("设置", "Settings") }
     var languageSection: String { localized("语言", "Language") }
     var languagePickerTitle: String { localized("界面语言", "App Language") }
-    var languageFooter: String { localized("切换后，iPhone App 的界面文案会立即更新。", "The iPhone app interface updates immediately after switching.") }
+    var languageFooter: String { localized("切换后会更新提醒和小组件，Apple Watch 会在同步后更新。", "Reminders and widgets follow your language. Apple Watch updates on the next sync.") }
 
     var previousWeekAccessibility: String { localized("查看上一周", "Previous week") }
     var chooseWeekAccessibility: String { localized("选择周", "Choose week") }
@@ -857,8 +849,16 @@ struct AppText {
         "\(weekday.fullTitle(language: language)) \(time) · \(self.durationMinutes(durationMinutes))"
     }
 
-    func dateRange(_ start: Date, _ end: Date) -> String {
-        "\(abbreviatedDate(start)) - \(abbreviatedDate(end))"
+    func dateRange(_ start: Date, _ end: Date, zone: TimeZone = .autoupdatingCurrent) -> String {
+        var format = Date.FormatStyle.dateTime.year().month(.abbreviated).day().locale(locale)
+        format.timeZone = zone
+        return "\(start.formatted(format)) – \(end.formatted(format))"
+    }
+
+    func city(for zone: TimeZone) -> String {
+        var format = Date.FormatStyle.dateTime.timeZone(.exemplarLocation).locale(locale)
+        format.timeZone = zone
+        return Date().formatted(format)
     }
 
     func weekRange(_ firstDay: Date, _ lastDay: Date) -> String {
@@ -877,21 +877,20 @@ struct AppText {
         date.formatted(.dateTime.year().month(.abbreviated).day().hour().minute().locale(locale))
     }
 
-    func longDate(_ date: Date) -> String {
-        date.formatted(.dateTime.year().month(.wide).day().locale(locale))
+    func longDate(_ date: Date, zone: TimeZone = .autoupdatingCurrent) -> String {
+        var format = Date.FormatStyle.dateTime.year().month(.wide).day().locale(locale)
+        format.timeZone = zone
+        return date.formatted(format)
     }
 
-    func monthTitle(_ date: Date) -> String {
-        date.formatted(.dateTime.year().month(.wide).locale(locale))
+    func monthTitle(_ date: Date, zone: TimeZone = .autoupdatingCurrent) -> String {
+        var format = Date.FormatStyle.dateTime.year().month(.wide).locale(locale)
+        format.timeZone = zone
+        return date.formatted(format)
     }
 
     func localized(_ chinese: String, _ english: String) -> String {
-        switch language {
-        case .simplifiedChinese:
-            chinese
-        case .english:
-            english
-        }
+        language.localized(chinese, english)
     }
 }
 
