@@ -1,6 +1,24 @@
 import Foundation
 
 public enum SampleCourseData {
+    /// A morning class today, seen before its countdown begins. Unlike `catalog`, it never goes out of date.
+    public static func preview(
+        language: AppLanguage, on day: Date = Date(), calendar: Calendar = .autoupdatingCurrent
+    ) -> (date: Date, item: ScheduledCourseInstance) {
+        let start = calendar.date(bySettingHour: 8, minute: 30, second: 0, of: day) ?? day
+        let occurrence = CourseOccurrence(weekday: .monday, startHour: 8, startMinute: 30, durationMinutes: 90)
+        let course = Course(
+            semesterID: UUID(),
+            name: language.localized("高等数学", "Calculus"),
+            location: language.localized("教学楼 A203", "Room A203"),
+            instructor: language.localized("林教授", "Prof. Lin"),
+            occurrences: [occurrence]
+        )
+        let item = ScheduledCourseInstance(course: course, occurrence: occurrence, startDate: start,
+                                           endDate: start.addingTimeInterval(90 * 60))
+        return (start.addingTimeInterval(-85 * 60), item)
+    }
+
     public static var catalog: CourseCatalog {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone.current

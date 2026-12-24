@@ -201,6 +201,72 @@ private let header = "\u{FEFF}course_key,course_name,instructor,weekday,start_ti
     #expect(events.changes.last?.item == nil)
 }
 
+@Test func countdownAddsChangesBeforeAndAtTheStart() {
+    let lead: TimeInterval = 3600
+    let catalog = CourseCatalog(semesters: [term], courses: [course(.monday, 9, 0, 60), course(.monday, 10, 0, 60)])
+    let policy = NextItemDisplayPolicy(durationProgressPercentage: 50)
+    func plan(from start: Date) -> [CourseSchedule.DisplayChange] {
+        CourseSchedule.widgetTimeline(from: start, catalog: catalog, calendar: utc, surface: .widget,
+                                      policy: policy, countdownLead: lead).changes
+    }
+    func phases(_ changes: [CourseSchedule.DisplayChange]) -> [CourseSchedule.DisplayPhase?] {
+        changes.map { change in
+            change.item.map { CourseSchedule.displayPhase(of: $0, at: change.date, countdownLead: lead) }
+        }
+    }
+    // The second class is already inside its last hour when it takes over at 9:30.
+    let early = plan(from: day(0, 7))
+    #expect(early.map(\.date) == [day(0, 7), day(0, 8), day(0, 9), day(0, 9, 30), day(0, 10), day(0, 10, 30), day(1)])
+    #expect(phases(early) == [.upcoming, .soon, .started, .soon, .started, nil, nil])
+    // A refresh that lands on or inside the countdown must not repeat it.
+    #expect(phases(Array(plan(from: day(0, 8)).prefix(2))) == [.soon, .started])
+    #expect(plan(from: day(0, 8, 20)).prefix(2).map(\.date) == [day(0, 8, 20), day(0, 9)])
+}
+
+@Test func countdownRunsThroughClassesAndBreaks() {
+    let lead: TimeInterval = 3600
+    let morning = course(.monday, 9, 0, 60)
+    let extra = ReplacementClass(semesterID: term.id, courseID: morning.id, kind: .extra,
+                                 startsAt: day(0, 10, 30), durationMinutes: 60, location: "Lab")
+    let category = EventCategory(name: "Exam", isVisibleInWidget: true)
+    let due = CourseEvent(categoryID: category.id, title: "Due", happensAt: day(0, 14))
+    func plan(from start: Date, _ extras: [ReplacementClass], events: Bool = true)
+        -> (changes: [CourseSchedule.CountdownChange], refresh: Date) {
+        let catalog = CourseCatalog(semesters: [term], courses: [morning], replacementClasses: extras,
+                                    eventCategories: [category], events: [due])
+        return CourseSchedule.countdownTimeline(from: start, catalog: catalog, calendar: utc, surface: .widget,
+                                                includeEvents: events, firstLead: lead)
+    }
+    let full = plan(from: day(0, 7), [extra])
+    #expect(full.changes.map(\.date) == [day(0, 7), day(0, 8), day(0, 9), day(0, 10), day(0, 10, 30), day(0, 11, 30), day(0, 14)])
+    #expect(full.changes.map(\.span) == [
+        nil,
+        DateInterval(start: day(0, 8), end: day(0, 9)),
+        DateInterval(start: day(0, 9), end: day(0, 10)),
+        DateInterval(start: day(0, 10), end: day(0, 10, 30)),
+        DateInterval(start: day(0, 10, 30), end: day(0, 11, 30)),
+        DateInterval(start: day(0, 11, 30), end: day(0, 14)),
+        nil
+    ])
+    #expect(full.changes.last?.item == nil)
+    #expect(full.refresh == day(1))
+    // A refresh in the middle keeps the original span, even for an extra class or a break.
+    #expect(plan(from: day(0, 11), [extra]).changes.first?.span == DateInterval(start: day(0, 10, 30), end: day(0, 11, 30)))
+    #expect(plan(from: day(0, 13), [extra]).changes.first?.span == DateInterval(start: day(0, 11, 30), end: day(0, 14)))
+    // Hidden events are not counted down to.
+    #expect(plan(from: day(0, 13), [extra], events: false).changes.map(\.item) == [nil])
+    // An overlapping extra class takes over when it begins.
+    var overlap = extra
+    overlap.startsAt = day(0, 9, 30)
+    #expect(plan(from: day(0, 9), [overlap], events: false).changes.map(\.date) == [day(0, 9), day(0, 9, 30), day(0, 10, 30)])
+}
+
+@Test func widgetPreviewDoesNotDependOnTheSampleSemester() {
+    let preview = SampleCourseData.preview(language: .english, on: day(400, 22), calendar: utc)
+    #expect(preview.item.startDate == day(400, 8, 30))
+    #expect(CourseSchedule.displayPhase(of: preview.item, at: preview.date, countdownLead: 3600) == .upcoming)
+}
+
 @Test func remindersAndCalendarShareOnlyTheRequestedClasses() {
     let otherTerm = Semester(title: "Other", startsOn: day(0), endsOn: day(2))
     let current = course(.monday, 8, 0, 45)

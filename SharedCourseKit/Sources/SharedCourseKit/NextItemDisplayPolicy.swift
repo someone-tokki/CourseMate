@@ -1,5 +1,41 @@
 import Foundation
 
+/// How much a Lock Screen widget reveals to anyone who can see the phone.
+public enum LockScreenDetail: String, CaseIterable, Identifiable, Sendable {
+    case nameAndLocation
+    case nameOnly
+    case timeOnly
+
+    public static let key = "settings.widget.lockScreenDetail"
+    public static let defaultValue = LockScreenDetail.nameAndLocation
+    /// Whether Lock Screen widgets include events. Classes are always included.
+    public static let showsEventsKey = "settings.widget.lockScreenShowsEvents"
+    public static let defaultShowsEvents = true
+    public var id: String { rawValue }
+
+    public static func load(appGroupIdentifier: String = CourseStorage.defaultAppGroupIdentifier) -> Self {
+        let defaults = UserDefaults(suiteName: appGroupIdentifier) ?? .standard
+        return defaults.string(forKey: key).flatMap(Self.init(rawValue:)) ?? defaultValue
+    }
+}
+
+/// What a Lock Screen widget does with a piece of information while the Always-On display is dimmed.
+public enum AlwaysOnStyle: String, CaseIterable, Identifiable, Sendable {
+    case show
+    case grayBox
+    case hide
+
+    public static let timeKey = "settings.widget.alwaysOn.time"
+    public static let nameKey = "settings.widget.alwaysOn.name"
+    public static let locationKey = "settings.widget.alwaysOn.location"
+    public var id: String { rawValue }
+
+    public static func load(_ key: String, appGroupIdentifier: String = CourseStorage.defaultAppGroupIdentifier) -> Self {
+        let defaults = UserDefaults(suiteName: appGroupIdentifier) ?? .standard
+        return defaults.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .show
+    }
+}
+
 public struct NextItemDisplayPolicy: Codable, Equatable, Sendable {
     public static let durationProgressPercentageKey = "settings.widget.durationProgressPercentage"
     public static let pointEventGraceMinutesKey = "settings.widget.pointEventGraceMinutes"

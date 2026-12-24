@@ -47,6 +47,10 @@ struct RootView: View {
                 }
                 .tag(AppTab.settings)
         }
+        // Lock Screen widgets open the timetable, whichever tab was last in use.
+        .onOpenURL { url in
+            if url.scheme == "coursemate", url.host() == "schedule" { selectedTab = .schedule }
+        }
         .alert(text.localized("确认删除？", "Confirm Deletion"), isPresented: Binding(
             get: { store.pendingDeletion != nil }, set: { if !$0 { store.pendingDeletion = nil } }
         ), presenting: store.pendingDeletion) { deletion in

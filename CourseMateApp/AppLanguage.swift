@@ -151,6 +151,26 @@ enum WidgetDisplayTarget: String, CaseIterable, Identifiable {
     }
 }
 
+extension LockScreenDetail {
+    func title(language: AppLanguage) -> String {
+        switch self {
+        case .nameAndLocation: language.localized("课名和地点", "Name and Location")
+        case .nameOnly: language.localized("仅课名", "Name Only")
+        case .timeOnly: language.localized("仅时间", "Time Only")
+        }
+    }
+}
+
+extension AlwaysOnStyle {
+    func title(language: AppLanguage) -> String {
+        switch self {
+        case .show: language.localized("显示", "Show")
+        case .grayBox: language.localized("灰框", "Gray Box")
+        case .hide: language.localized("隐藏", "Hide")
+        }
+    }
+}
+
 enum WatchSyncScope: String, CaseIterable, Identifiable {
     case currentSemester
     case allSemesters
@@ -354,6 +374,21 @@ final class AppSettings: ObservableObject {
     @Published var widgetOnlyShowsToday: Bool {
         didSet { set(widgetOnlyShowsToday, forKey: Self.widgetOnlyShowsTodayKey) }
     }
+    @Published var lockScreenDetail: LockScreenDetail {
+        didSet { set(lockScreenDetail.rawValue, forKey: LockScreenDetail.key) }
+    }
+    @Published var lockScreenShowsEvents: Bool {
+        didSet { set(lockScreenShowsEvents, forKey: LockScreenDetail.showsEventsKey) }
+    }
+    @Published var alwaysOnTime: AlwaysOnStyle {
+        didSet { set(alwaysOnTime.rawValue, forKey: AlwaysOnStyle.timeKey) }
+    }
+    @Published var alwaysOnName: AlwaysOnStyle {
+        didSet { set(alwaysOnName.rawValue, forKey: AlwaysOnStyle.nameKey) }
+    }
+    @Published var alwaysOnLocation: AlwaysOnStyle {
+        didSet { set(alwaysOnLocation.rawValue, forKey: AlwaysOnStyle.locationKey) }
+    }
     @Published var watchSyncScope: WatchSyncScope {
         didSet { set(watchSyncScope.rawValue, forKey: Self.watchSyncScopeKey) }
     }
@@ -449,6 +484,7 @@ final class AppSettings: ObservableObject {
         eventReminderMinutesKey, quietHoursEnabledKey, quietHoursStartKey, quietHoursEndKey,
         remindersOnlyCurrentSemesterKey, widgetShowsNextCourseKey, widgetShowsNextEventKey,
         widgetDurationEventAdvancePercentageKey, widgetPointEventGraceMinutesKey, widgetOnlyShowsTodayKey,
+        LockScreenDetail.key, LockScreenDetail.showsEventsKey, AlwaysOnStyle.timeKey, AlwaysOnStyle.nameKey, AlwaysOnStyle.locationKey,
         holidayDatesKey, makeUpDatesKey, examWeeksKey, appearanceModeKey, courseBlockDensityKey,
         usesColorBlindFriendlyPaletteKey, courseBlockShowsInstructorKey, courseBlockShowsLocationKey,
         courseBlockShowsTimeRangeKey, hidesCompletedEventsKey, globallyShowsEventsInTimetableKey,
@@ -520,6 +556,11 @@ final class AppSettings: ObservableObject {
         widgetDurationEventAdvancePercentage = Self.loadInt(Self.widgetDurationEventAdvancePercentageKey, defaultValue: NextItemDisplayPolicy.defaultDurationProgressPercentage)
         widgetPointEventGraceMinutes = Self.loadInt(Self.widgetPointEventGraceMinutesKey, defaultValue: NextItemDisplayPolicy.defaultPointEventGraceMinutes)
         widgetOnlyShowsToday = Self.loadBool(Self.widgetOnlyShowsTodayKey, defaultValue: NextItemDisplayPolicy.defaultOnlyShowsToday)
+        lockScreenDetail = Self.loadEnum(LockScreenDetail.key, defaultValue: LockScreenDetail.defaultValue)
+        lockScreenShowsEvents = Self.loadBool(LockScreenDetail.showsEventsKey, defaultValue: LockScreenDetail.defaultShowsEvents)
+        alwaysOnTime = Self.loadEnum(AlwaysOnStyle.timeKey, defaultValue: .show)
+        alwaysOnName = Self.loadEnum(AlwaysOnStyle.nameKey, defaultValue: .show)
+        alwaysOnLocation = Self.loadEnum(AlwaysOnStyle.locationKey, defaultValue: .show)
         watchSyncScope = Self.loadEnum(Self.watchSyncScopeKey, defaultValue: .currentSemester)
         holidayDates = Self.loadCodable(Self.holidayDatesKey, defaultValue: [])
         makeUpDates = Self.loadCodable(Self.makeUpDatesKey, defaultValue: [])
@@ -583,6 +624,11 @@ final class AppSettings: ObservableObject {
         widgetDurationEventAdvancePercentage = NextItemDisplayPolicy.defaultDurationProgressPercentage
         widgetPointEventGraceMinutes = NextItemDisplayPolicy.defaultPointEventGraceMinutes
         widgetOnlyShowsToday = NextItemDisplayPolicy.defaultOnlyShowsToday
+        lockScreenDetail = LockScreenDetail.defaultValue
+        lockScreenShowsEvents = LockScreenDetail.defaultShowsEvents
+        alwaysOnTime = .show
+        alwaysOnName = .show
+        alwaysOnLocation = .show
         watchSyncScope = .currentSemester
         appearanceMode = .system
         courseBlockDensity = .comfortable
@@ -809,7 +855,7 @@ struct AppText {
     var pendingEventAccessibility: String { localized("未完成事件", "Pending event") }
     var eventDisplaySection: String { localized("显示位置", "Visibility") }
     var showEventsInTimetableToggle: String { localized("在课表中显示", "Show in Timetable") }
-    var showEventsInWidgetToggle: String { localized("在桌面小组件显示", "Show in Widget") }
+    var showEventsInWidgetToggle: String { localized("在小组件显示", "Show in Widget") }
     var showEventsOnWatchToggle: String { localized("在 iWatch 端显示", "Show on iWatch") }
     var historicalEventsSection: String { localized("历史事件", "Past Events") }
     var noHistoricalEvents: String { localized("暂无历史事件", "No completed events") }

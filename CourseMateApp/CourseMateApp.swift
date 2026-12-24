@@ -77,6 +77,7 @@ private struct CourseSession: View {
             }
             .task(id: store.catalog) { await refreshCalendar() }
             .onChange(of: scenePhase) { _, phase in
+                if phase == .background { WidgetRefresh.finishOnBackground() }
                 guard phase == .active else { return }
                 Task {
                     guard store.state == .ready else { return }

@@ -2,7 +2,6 @@ import SharedCourseKit
 import SwiftUI
 import UIKit
 import UserNotifications
-import WidgetKit
 import EventKit
 
 struct SettingsView: View {
@@ -77,6 +76,11 @@ struct SettingsView: View {
             .onChange(of: appSettings.widgetShowsNextEvent) { _, _ in reloadWidgets() }
             .onChange(of: appSettings.widgetShowsLocation) { _, _ in reloadWidgets() }
             .onChange(of: appSettings.widgetShowsInstructor) { _, _ in reloadWidgets() }
+            .onChange(of: appSettings.lockScreenDetail) { _, _ in reloadWidgets() }
+            .onChange(of: appSettings.lockScreenShowsEvents) { _, _ in reloadWidgets() }
+            .onChange(of: [appSettings.alwaysOnTime, appSettings.alwaysOnName, appSettings.alwaysOnLocation]) { _, _ in
+                reloadWidgets()
+            }
             .onChange(of: appSettings.widgetDurationEventAdvancePercentage) { _, _ in
                 reloadWidgets()
                 store.syncToWatch()
@@ -134,6 +138,18 @@ struct SettingsView: View {
 
     private var connectedSettingsSection: some View {
         Section {
+            settingsLink(
+                title: text.localized("锁屏小组件", "Lock Screen Widget"),
+                subtitle: appSettings.lockScreenDetail.title(language: appSettings.language),
+                systemImage: "lock.fill",
+                tint: .indigo,
+                destination: settingsPage(title: text.localized("锁屏小组件", "Lock Screen Widget")) {
+                    lockScreenSection
+                    lockScreenEventsSection
+                    alwaysOnSection
+                }
+            )
+
             settingsLink(
                 title: text.localized("Widget 与 Apple Watch", "Widget & Apple Watch"),
                 subtitle: widgetWatchSummary,
@@ -371,6 +387,61 @@ struct SettingsView: View {
             Text(text.localized("提醒通知", "Notifications"))
         } footer: {
             Text(text.localized("最多提前安排 \(NotificationScheduler.maximumPendingReminders) 条提醒，跳过免打扰时段。打开 App 时会补充提醒。后台刷新时间由系统决定，建议定期回来检查。", "Up to \(NotificationScheduler.maximumPendingReminders) reminders are scheduled outside quiet hours. Opening the app replenishes them. Background refresh depends on the system, so check back periodically."))
+        }
+    }
+
+    private var lockScreenSection: some View {
+        Section {
+            Picker(text.localized("显示内容", "Shows"), selection: $appSettings.lockScreenDetail) {
+                ForEach(LockScreenDetail.allCases) { detail in
+                    Text(detail.title(language: appSettings.language)).tag(detail)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } header: {
+            Text(text.localized("显示内容", "Shows"))
+        } footer: {
+            Text(text.localized("选择“仅时间”后，课名会显示为“课程”或“事件”，地点也会隐藏，手机解锁后同样如此。桌面小组件不受影响。\n\n圆形样式会连续倒计时：上课时到下课，下课后到当天的下一项。", "Time Only replaces names with “Class” or “Event” and hides locations, even after the phone unlocks. Home Screen widgets are not affected.\n\nThe circular style counts down to the end of class, then to the next item that day."))
+        }
+    }
+
+    private var lockScreenEventsSection: some View {
+        Section {
+            Toggle(text.localized("显示事件", "Show Events"), isOn: $appSettings.lockScreenShowsEvents)
+                .disabled(!appSettings.globallyShowsEventsInWidget)
+        } footer: {
+            Text(lockScreenEventsNote)
+        }
+    }
+
+    private var lockScreenEventsNote: String {
+        if !appSettings.globallyShowsEventsInWidget {
+            return text.localized("“事件显示在 Widget”已关闭，锁屏也不会显示事件。请先在“事件管理偏好”中打开。", "“Show Events in Widget” is off, so the Lock Screen cannot show events. Turn it on in Event Preferences first.")
+        }
+        if appSettings.lockScreenShowsEvents, !store.catalog.eventCategories.contains(where: \.isVisibleInWidget) {
+            return text.localized("现在还没有事件分类可以显示在小组件中。请在“事件”页编辑分类，打开“在小组件显示”。", "No event category can appear in widgets yet. Edit a category in Events and turn on Show in Widget.")
+        }
+        return text.localized("关闭后，锁屏只显示课程，圆形样式也只倒计时课程。事件所属的分类需要打开“在小组件显示”。桌面小组件不受影响。", "When off, the Lock Screen shows classes only, and the circular style counts down classes only. An event appears only if its category has Show in Widget turned on. Home Screen widgets are not affected.")
+    }
+
+    private var alwaysOnSection: some View {
+        Section {
+            alwaysOnPicker(text.localized("时间", "Time"), selection: $appSettings.alwaysOnTime)
+            alwaysOnPicker(text.localized("课名", "Name"), selection: $appSettings.alwaysOnName)
+            alwaysOnPicker(text.localized("地点", "Location"), selection: $appSettings.alwaysOnLocation)
+        } header: {
+            Text(text.localized("息屏时", "While Dimmed"))
+        } footer: {
+            Text(text.localized("手机息屏但仍显示锁屏时使用，点亮屏幕后恢复。需要支持“全天候显示”的 iPhone。上方已隐藏的内容，息屏时也不会显示。", "Applies while the Always-On display is dimmed and ends when the screen wakes. Requires an iPhone with Always On. Anything hidden above stays hidden."))
+        }
+    }
+
+    private func alwaysOnPicker(_ title: String, selection: Binding<AlwaysOnStyle>) -> some View {
+        Picker(title, selection: selection) {
+            ForEach(AlwaysOnStyle.allCases) { style in
+                Text(style.title(language: appSettings.language)).tag(style)
+            }
         }
     }
 
@@ -658,6 +729,6 @@ struct SettingsView: View {
     }
 
     private func reloadWidgets() {
-        WidgetCenter.shared.reloadAllTimelines()
+        WidgetRefresh.request()
     }
 }

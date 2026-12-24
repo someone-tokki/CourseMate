@@ -211,11 +211,21 @@ public enum CourseSchedule {
         public let item: ScheduledCourseInstance?
     }
 
+    public enum DisplayPhase: Sendable { case upcoming, soon, started }
+
+    public static func displayPhase(
+        of item: ScheduledCourseInstance, at date: Date, countdownLead: TimeInterval
+    ) -> DisplayPhase {
+        if date >= item.startDate { return .started }
+        return date >= item.startDate.addingTimeInterval(-countdownLead) ? .soon : .upcoming
+    }
+
     /// Cover today and tomorrow in one pass, allowing for a delayed midnight refresh.
+    /// Pass `countdownLead` to also get a change at the start of each item and that long before it.
     public static func widgetTimeline(
         from now: Date, catalog: CourseCatalog, calendar: Calendar = .autoupdatingCurrent,
         surface: EventVisibilitySurface, policy: NextItemDisplayPolicy,
-        includeCourses: Bool = true, includeEvents: Bool = true
+        includeCourses: Bool = true, includeEvents: Bool = true, countdownLead: TimeInterval? = nil
     ) -> (changes: [DisplayChange], refresh: Date) {
         let midnight = calendar.dateInterval(of: .day, for: now)?.end ?? now.addingTimeInterval(86400)
         let horizon = calendar.date(byAdding: .day, value: 1, to: midnight) ?? midnight
@@ -244,8 +254,12 @@ public enum CourseSchedule {
             var transition = policy.onlyShowsToday ? dayEnd : horizon
             if let next {
                 transition = min(transition, displayDeadline(for: next, policy: policy))
-                if surface == .watch && next.startDate > cursor {
+                if surface == .watch || countdownLead != nil, next.startDate > cursor {
                     transition = min(transition, next.startDate)
+                }
+                if let countdownLead {
+                    let countdownStart = next.startDate.addingTimeInterval(-countdownLead)
+                    if countdownStart > cursor { transition = min(transition, countdownStart) }
                 }
             }
             guard transition > cursor else { break }
@@ -253,6 +267,60 @@ public enum CourseSchedule {
         }
         let refresh = changes.count == maximumEntries ? changes.last?.date ?? cursor : cursor
         return (changes, min(refresh, midnight))
+    }
+
+    public struct CountdownChange: Equatable, Sendable {
+        public let date: Date
+        public let item: ScheduledCourseInstance?
+        /// The span being counted down, or nil while the day's first countdown has not begun.
+        public let span: DateInterval?
+    }
+
+    /// Back-to-back countdowns through the day: to the end of the current item, then across the break to the
+    /// next one. Unlike `widgetTimeline`, an item stays until it ends. The day's first item has nothing before
+    /// it to count from, so its countdown begins `firstLead` ahead of the start.
+    public static func countdownTimeline(
+        from now: Date, catalog: CourseCatalog, calendar: Calendar = .autoupdatingCurrent,
+        surface: EventVisibilitySurface, includeCourses: Bool = true, includeEvents: Bool = true,
+        firstLead: TimeInterval
+    ) -> (changes: [CountdownChange], refresh: Date) {
+        let midnight = calendar.dateInterval(of: .day, for: now)?.end ?? now.addingTimeInterval(86400)
+        let horizon = calendar.date(byAdding: .day, value: 1, to: midnight) ?? midnight
+        // Start at the beginning of the day: an item that already ended marks where the current break began.
+        let items = instances(in: DateInterval(start: calendar.startOfDay(for: now), end: horizon),
+                              catalog: catalog, calendar: calendar, eventVisibilitySurface: surface)
+            .filter { item in
+                if case .event = item.source { return includeEvents }
+                return includeCourses
+            }
+        func end(_ item: ScheduledCourseInstance) -> Date { isPointEvent(item) ? item.startDate : item.endDate }
+
+        func change(at date: Date) -> CountdownChange {
+            // When items overlap, follow the one that began last, then return to the longer one.
+            if let current = items.last(where: { $0.startDate <= date && date < end($0) }) {
+                return CountdownChange(date: date, item: current,
+                                       span: DateInterval(start: current.startDate, end: end(current)))
+            }
+            let dayStart = calendar.startOfDay(for: date)
+            let dayEnd = date < midnight ? midnight : horizon
+            guard let next = items.first(where: { $0.startDate > date && $0.startDate < dayEnd }) else {
+                return CountdownChange(date: date, item: nil, span: nil)
+            }
+            let breakStart = items.map(end).filter { $0 >= dayStart && $0 <= date }.max()
+            let start = breakStart ?? next.startDate.addingTimeInterval(-firstLead)
+            return CountdownChange(date: date, item: next,
+                                   span: start <= date ? DateInterval(start: start, end: next.startDate) : nil)
+        }
+
+        let moments = items.flatMap { [$0.startDate.addingTimeInterval(-firstLead), $0.startDate, end($0)] } + [midnight]
+        var changes = [change(at: now)]
+        for moment in Set(moments).filter({ $0 > now && $0 < horizon }).sorted() {
+            let next = change(at: moment)
+            if next.item != changes.last?.item || next.span != changes.last?.span { changes.append(next) }
+        }
+        let maximumEntries = 48
+        guard changes.count > maximumEntries else { return (changes, midnight) }
+        return (Array(changes.prefix(maximumEntries)), min(changes[maximumEntries].date, midnight))
     }
 
     public static func remainingCoursesToday(

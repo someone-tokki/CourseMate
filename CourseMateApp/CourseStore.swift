@@ -3,6 +3,24 @@ import SharedCourseKit
 import WidgetKit
 import UIKit
 
+/// While the app is in the foreground, the system honors one reload and holds back the rest.
+/// Ask again on the way out so widgets end up with the last change, not the first.
+@MainActor
+enum WidgetRefresh {
+    private static var hasChanges = false
+
+    static func request() {
+        hasChanges = true
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    static func finishOnBackground() {
+        guard hasChanges else { return }
+        hasChanges = false
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+}
+
 @MainActor
 final class CourseStore: ObservableObject {
     enum State: Equatable { case ready, missing, inaccessible, damaged, snapshotFailed }
@@ -131,7 +149,7 @@ final class CourseStore: ObservableObject {
         session = UUID()
         state = .ready
         syncToWatch()
-        WidgetCenter.shared.reloadAllTimelines()
+        WidgetRefresh.request()
     }
 
     var selectedSemester: Semester? {
@@ -385,7 +403,7 @@ final class CourseStore: ObservableObject {
             undoCatalog = canUndo ? catalog : nil
             catalog = proposed
             saveFailed = false
-            WidgetCenter.shared.reloadAllTimelines()
+            WidgetRefresh.request()
             syncToWatch()
         } catch {
             selectedSemesterID = catalog.activeSemester?.id
